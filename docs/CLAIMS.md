@@ -215,7 +215,7 @@ pytest tests/unit/test_evidence_store.py tests/unit/test_evidence_verify.py \
        tests/contract/test_evidence_package_contract.py -v
 python -I src/uniprot_mcp/evidence_verify.py examples/captures/2026-10-15_tp53_r175h
 python -I src/uniprot_mcp/evidence_verify.py \
-    examples/captures/2026-12-11_tp53_r175h_evidence_package/uniprot-evidence-704aa2ff4846453c.zip
+    examples/captures/2026-12-11_tp53_r175h_evidence_package/uniprot-evidence-2ebc8330df2e45cd.zip
 ```
 
 **Limitation.** A pass shows internal consistency. It does not

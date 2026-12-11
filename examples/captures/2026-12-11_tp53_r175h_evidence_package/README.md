@@ -1,17 +1,18 @@
 # Evidence package: TP53 R175H walkthrough, 2026-12-11
 
-`uniprot-evidence-704aa2ff4846453c.zip` is a package the server recorded
+`uniprot-evidence-2ebc8330df2e45cd.zip` is a package the server recorded
 and exported itself. It holds the same five calls as
 [`examples/01_clinical_variant_interpretation.jsonl`](../../01_clinical_variant_interpretation.jsonl),
 made again on 2026-12-11.
 
-- **Recorded:** 2026-12-11 between 22:22:30Z and 22:22:32Z (UTC), live, by
-  `record.py` in this directory. The installed `uniprot-mcp` console
-  script ran as a stdio server with `UNIPROT_MCP_CACHE_DIR` set, an MCP
-  client session made the five calls, and `uniprot-mcp --export-evidence`
-  wrote the zip. The digest the server reported through
-  `uniprot_evidence_package` and the digest of the exported package were
-  the same.
+- **Recorded:** 2026-12-11 between 22:27:49Z and 22:27:52Z (UTC), live.
+  `record.py` in this directory started the installed `uniprot-mcp`
+  console script as a stdio server with `UNIPROT_MCP_CACHE_DIR` set and
+  made the five calls through an MCP client session.
+  `uniprot-mcp --export-evidence`, run from the shell afterwards, wrote
+  the zip. The digest the server reported through
+  `uniprot_evidence_package` before the export is the digest of the
+  exported package.
 - **Software:** a wheel built from commit
   `4d7fd44acdfe77f9a8cfbdb981c1ac6f95d275b0` of this repository
   (unreleased; it reports version 1.4.0), Python 3.12.3, httpx 0.29.0.
@@ -23,21 +24,21 @@ made again on 2026-12-11.
 - **Contents:** 5 answers and 7 upstream responses (5 distinct bodies), a
   manifest with a SHA-256 for every file, a README, and `verify.py`.
 - **Package digest:**
-  `704aa2ff4846453c91ca04e85efe878bdd7b229efcf80f9c87ed55146b8825b0`.
+  `2ebc8330df2e45cd41e88fa22260755cba4ca062b925cf2579f7d56c80af24e5`.
   This is the SHA-256 of `MANIFEST.sha256` inside the zip, and the file
   name carries its first 16 characters. The SHA-256 of the zip file is
-  `2ceb86cd0a7c858ed550aa92013da8aeec3deb1572a28902b64dd4d9b8b1c705`.
+  `fedab2a2fb38acda11fb049baccd9fd9ff56a5d7e514a8e0c727c51d993656cd`.
 
 ## Check it
 
 ```bash
-unzip uniprot-evidence-704aa2ff4846453c.zip -d package
+unzip uniprot-evidence-2ebc8330df2e45cd.zip -d package
 python -I package/verify.py
 ```
 
 Python 3.8 or later is enough; nothing is installed and no network
 connection is opened. With this project installed,
-`uniprot-mcp --verify-evidence=uniprot-evidence-704aa2ff4846453c.zip`
+`uniprot-mcp --verify-evidence=uniprot-evidence-2ebc8330df2e45cd.zip`
 does the same with your own copy of the verifier.
 
 `tests/contract/test_evidence_package_contract.py` checks this file on

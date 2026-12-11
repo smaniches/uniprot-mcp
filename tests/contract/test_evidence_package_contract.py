@@ -45,7 +45,7 @@ from uniprot_mcp.server import mcp
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT / "examples" / "captures" / "2026-10-15_tp53_r175h"
 EXAMPLE = ROOT / "examples" / "captures" / "2026-12-11_tp53_r175h_evidence_package"
-EXAMPLE_DIGEST = "704aa2ff4846453c91ca04e85efe878bdd7b229efcf80f9c87ed55146b8825b0"
+EXAMPLE_DIGEST = "2ebc8330df2e45cd41e88fa22260755cba4ca062b925cf2579f7d56c80af24e5"
 EXAMPLE_ZIP = EXAMPLE / f"uniprot-evidence-{EXAMPLE_DIGEST[:16]}.zip"
 VERIFIER = Path(evidence_verify.__file__)
 VERIFIER_SOURCE = VERIFIER.read_bytes()
