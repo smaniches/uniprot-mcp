@@ -12,6 +12,7 @@ import asyncio
 import gzip
 import hashlib
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -116,6 +117,15 @@ def _journal(root: Path) -> list[dict[str, Any]]:
 
 def _events(root: Path, kind: str) -> list[dict[str, Any]]:
     return [event for event in _journal(root) if event["type"] == kind]
+
+
+def _modes_open_to_others(root: Path) -> list[str]:
+    """Files under ``root`` that their group or everyone else may read or write."""
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and path.stat().st_mode & 0o077
+    )
 
 
 def _stored_body(root: Path, event: dict[str, Any]) -> bytes:
@@ -223,6 +233,9 @@ async def test_tool_call_records_the_answer_and_the_response_it_used(
 
     header, upstream, call = _journal(store)
     assert header["type"] == "session"
+    # The session starts when its recorder is created, before the first call.
+    assert header["session_id"].startswith(header["started_at"].replace("-", "").replace(":", ""))
+    assert header["started_at"] <= call["started_at"] <= call["finished_at"]
     assert header["format_version"] == evidence.FORMAT_VERSION
     assert header["pin_release"] is None
     assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", header["session_id"])
@@ -351,6 +364,14 @@ async def test_recorded_tool_leaves_an_invalid_call_to_the_tool(store: Path) -> 
         await recorded()
     assert not (store / "evidence").exists()
     assert recorded.__name__ == "tool"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+async def test_record_files_are_created_for_their_owner_only(store: Path, uniprot: Any) -> None:
+    await server.uniprot_get_entry("P04637")
+    path, _ = evidence.export_package(store)
+    assert _modes_open_to_others(store) == []
+    assert path.exists()
 
 
 def test_one_recorder_per_directory(store: Path, monkeypatch: pytest.MonkeyPatch) -> None:

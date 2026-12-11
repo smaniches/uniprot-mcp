@@ -168,8 +168,9 @@ class EvidenceRecorder:
 
     def __init__(self, base_dir: Path) -> None:
         self.root = base_dir / EVIDENCE_SUBDIR
-        stamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
-        self.session_id = f"{stamp}-{secrets.token_hex(4)}"
+        moment = datetime.now(tz=UTC)
+        self.started_at = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.session_id = f"{moment.strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(4)}"
         self.journal = self.root / "sessions" / f"{self.session_id}.jsonl"
         self._next_seq = 0
         self._lock = threading.Lock()
@@ -182,7 +183,7 @@ class EvidenceRecorder:
             "type": "session",
             "format_version": FORMAT_VERSION,
             "session_id": self.session_id,
-            "started_at": _utc_now(),
+            "started_at": self.started_at,
             "uniprot_mcp_version": _installed_version("uniprot-mcp-server"),
             "python": platform.python_version(),
             "httpx": _installed_version("httpx"),
@@ -202,7 +203,11 @@ class EvidenceRecorder:
             )
             try:
                 self.journal.parent.mkdir(parents=True, exist_ok=True)
-                with self.journal.open("a", encoding="utf-8", newline="\n") as handle:
+                # Owner-only where the system has such a notion: the journal
+                # holds the arguments and the answer of every call. Bodies,
+                # replay entries and packages are created the same way.
+                descriptor = os.open(self.journal, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                with os.fdopen(descriptor, "a", encoding="utf-8", newline="\n") as handle:
                     handle.write(text)
                     handle.flush()
                     os.fsync(handle.fileno())

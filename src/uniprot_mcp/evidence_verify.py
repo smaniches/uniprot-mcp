@@ -65,6 +65,13 @@ REPLAY_TOOL = "uniprot_replay_from_cache"
 # A stored body larger than this is refused instead of decompressed.
 MAX_BODY_BYTES = 512 * 1024 * 1024
 
+# Files an operating system or Python leaves in a folder that has been opened
+# or re-zipped. They are never part of a package. One that the manifest does
+# not list is counted in the report and does not fail the check, so browsing
+# an unpacked package cannot turn a pass into a fail.
+_INCIDENTAL_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
+_INCIDENTAL_DIRECTORIES = frozenset({"__pycache__", "__MACOSX"})
+
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _MANIFEST_LINE_RE = re.compile(r"\A([0-9a-f]{64})  (\S.*)\Z")
 # (URL line, digest line) pairs as the three text renderings print them.
@@ -87,8 +94,11 @@ class _Package:
         self.path = path
         self._zip: zipfile.ZipFile | None = None
         if path.is_dir():
+            # A symbolic link is never a package member, wherever it points.
             self._names = sorted(
-                p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file()
+                p.relative_to(path).as_posix()
+                for p in path.rglob("*")
+                if p.is_file() and not p.is_symlink()
             )
         elif path.is_file():
             try:
@@ -146,6 +156,12 @@ def _is_safe_member(name: str) -> bool:
     return ".." not in PurePosixPath(name).parts
 
 
+def _is_incidental(name: str) -> bool:
+    """Whether ``name`` is a file the operating system or Python left behind."""
+    parts = PurePosixPath(name).parts
+    return parts[-1] in _INCIDENTAL_NAMES or not _INCIDENTAL_DIRECTORIES.isdisjoint(parts[:-1])
+
+
 def _gunzip_bounded(data: bytes) -> bytes:
     """Decompress a gzip member, refusing output beyond ``MAX_BODY_BYTES``."""
     with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
@@ -199,16 +215,26 @@ def _check_files(package: _Package) -> tuple[dict[str, Any], str | None]:
             check["failures"].append(f"{name} is listed twice")
         else:
             listed[name] = digest
-    present = [name for name in package.names() if name != MANIFEST_NAME]
-    for name in present:
-        if name not in listed:
+    incidental = 0
+    for name in package.names():
+        if name == MANIFEST_NAME or name in listed:
+            continue
+        if _is_incidental(name):
+            incidental += 1
+        else:
             check["failures"].append(f"{name} is in the package but not in the manifest")
     for name, digest in sorted(listed.items()):
         if not package.has(name):
             check["failures"].append(f"{name} is in the manifest but not in the package")
         elif hashlib.sha256(package.read(name)).hexdigest() != digest:
             check["failures"].append(f"{name} does not match its manifest digest")
-    return _finish(check, f"{len(listed)} files listed"), hashlib.sha256(manifest_bytes).hexdigest()
+    detail = f"{len(listed)} files listed"
+    if incidental:
+        detail += (
+            f"; {incidental} unlisted file(s) left by the operating system or Python "
+            "are not part of the package and were ignored"
+        )
+    return _finish(check, detail), hashlib.sha256(manifest_bytes).hexdigest()
 
 
 def _check_records(package: _Package, records: list[Any]) -> dict[str, Any]:

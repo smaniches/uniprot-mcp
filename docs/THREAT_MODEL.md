@@ -205,6 +205,7 @@ With `UNIPROT_MCP_CACHE_DIR` set, the server writes a replay entry for each UniP
 - The record is written only under the directory the operator named and is never transmitted.
 - No tool writes or exports a file on request, so a prompt cannot make the server produce one. `uniprot-mcp --export-evidence` runs from a shell.
 - Only six response headers are stored (content type, release and date headers). Cookies and other headers never reach the store.
+- On POSIX systems the journal, the stored bodies, the replay entries and exported packages are created readable and writable by their owner only.
 - Error messages name no path. `uniprot_evidence_package` and `uniprot_replay_from_cache` do show the configured directory to the client, which needs it to tell the operator where to run the export.
 - An exported package is checked before it is reported and deleted if it fails.
 

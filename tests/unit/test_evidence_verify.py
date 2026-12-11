@@ -12,6 +12,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -189,6 +190,43 @@ def test_added_and_removed_files_are_reported(tmp_path: Path) -> None:
     assert _failures(ev.verify_package(root), "files") == [
         "extra.txt is in the package but not in the manifest",
         "README.md is in the manifest but not in the package",
+    ]
+
+
+def test_files_left_by_the_system_do_not_turn_a_pass_into_a_fail(tmp_path: Path) -> None:
+    root = _write(tmp_path, _files())
+    for name in (".DS_Store", "upstream/Thumbs.db", "__pycache__/verify.cpython-312.pyc"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"left behind")
+    report = ev.verify_package(root)
+    assert report["ok"] is True and _statuses(report) == ALL_PASS
+    (files_check,) = [check for check in report["checks"] if check["id"] == "files"]
+    assert files_check["detail"].startswith("5 files listed; 3 unlisted file(s) left by")
+    # Anything else that is unlisted still fails, also beside such a name.
+    (root / "upstream" / "extra.body.gz").write_bytes(b"x")
+    assert _failures(ev.verify_package(root), "files") == [
+        "upstream/extra.body.gz is in the package but not in the manifest"
+    ]
+
+
+def test_file_left_by_the_system_is_checked_when_the_manifest_lists_it(tmp_path: Path) -> None:
+    root = _write(tmp_path, {**_files(), ".DS_Store": b"listed"})
+    assert ev.verify_package(root)["ok"] is True
+    (root / ".DS_Store").write_bytes(b"changed")
+    assert _failures(ev.verify_package(root), "files") == [
+        ".DS_Store does not match its manifest digest"
+    ]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs symbolic links")
+def test_symbolic_link_is_never_read_as_a_package_member(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"readme\n")  # the very bytes the manifest expects
+    root = _write(tmp_path / "package", _files())
+    (root / "README.md").unlink()
+    (root / "README.md").symlink_to(outside)
+    assert _failures(ev.verify_package(root), "files") == [
+        "README.md is in the manifest but not in the package"
     ]
 
 
