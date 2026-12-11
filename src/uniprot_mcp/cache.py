@@ -40,11 +40,11 @@ import hashlib
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from uniprot_mcp.client import Provenance
+# This module imports nothing from the package: ``client`` and ``evidence``
+# both import it, and the import graph stays acyclic.
 
 CACHE_DIR_ENV = "UNIPROT_MCP_CACHE_DIR"
 CACHE_READ_ONLY_ENV = "UNIPROT_MCP_CACHE_READ_ONLY"
@@ -91,7 +91,7 @@ class ProvenanceCache:
         """Return the on-disk path for ``url`` (``<base_dir>/<sha256(url)>.json``)."""
         return self.base_dir / f"{key_for(url)}.json"
 
-    def write(self, url: str, body_text: str, provenance: Provenance) -> Path:
+    def write(self, url: str, body_text: str, provenance: Mapping[str, object]) -> Path:
         """Persist a (URL, body, provenance) triple atomically.
 
         Creates ``base_dir`` if absent. Writes to a temp file in the

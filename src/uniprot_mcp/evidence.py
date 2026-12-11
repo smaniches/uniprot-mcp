@@ -106,6 +106,12 @@ DIGEST_METHOD = (
 
 _ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
 
+# The variable through which the client is told to pin a UniProt release
+# (``uniprot_mcp.client.PIN_RELEASE_ENV``). It is named here, not imported:
+# ``client`` imports this module, and the import graph stays acyclic. A test
+# checks that the two names are the same.
+_PIN_RELEASE_ENV = "UNIPROT_PIN_RELEASE"
+
 # A session identifier as ``EvidenceRecorder`` generates it. Only journals
 # named this way are read, so no other file name is ever taken for a session.
 _SESSION_ID_RE = re.compile(r"\A\d{8}T\d{6}Z-[0-9a-f]{8}\Z")
@@ -167,6 +173,7 @@ class EvidenceRecorder:
     """Appends upstream responses and tool calls to one session journal."""
 
     def __init__(self, base_dir: Path) -> None:
+        self.base_dir = base_dir
         self.root = base_dir / EVIDENCE_SUBDIR
         moment = datetime.now(tz=UTC)
         self.started_at = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -176,9 +183,6 @@ class EvidenceRecorder:
         self._lock = threading.Lock()
 
     def _session_header(self) -> dict[str, Any]:
-        # Imported here: ``client`` imports this module at import time.
-        from uniprot_mcp.client import PIN_RELEASE_ENV
-
         return {
             "type": "session",
             "format_version": FORMAT_VERSION,
@@ -187,7 +191,7 @@ class EvidenceRecorder:
             "uniprot_mcp_version": _installed_version("uniprot-mcp-server"),
             "python": platform.python_version(),
             "httpx": _installed_version("httpx"),
-            "pin_release": os.environ.get(PIN_RELEASE_ENV, "").strip() or None,
+            "pin_release": os.environ.get(_PIN_RELEASE_ENV, "").strip() or None,
         }
 
     def _append(self, event: dict[str, Any]) -> int:
@@ -295,7 +299,6 @@ def _body_path(root: Path, raw_sha256: Any) -> Path:
 
 
 _recorder: EvidenceRecorder | None = None
-_recorder_dir: Path | None = None
 _recorder_lock = threading.Lock()
 
 # Sequence numbers of the responses received during the current tool call.
@@ -314,14 +317,13 @@ def active_recorder() -> EvidenceRecorder | None:
     server process is one session. With ``UNIPROT_MCP_CACHE_READ_ONLY`` set
     the directory is left unwritten and there is no recorder.
     """
-    global _recorder, _recorder_dir
+    global _recorder
     cache_dir = cache_dir_from_env()
     if cache_dir is None or cache_is_read_only():
         return None
     with _recorder_lock:
-        if _recorder is None or _recorder_dir != cache_dir:
+        if _recorder is None or _recorder.base_dir != cache_dir:
             _recorder = EvidenceRecorder(cache_dir)
-            _recorder_dir = cache_dir
         return _recorder
 
 
@@ -492,17 +494,25 @@ def _package_readme(capture: dict[str, Any], answers: int) -> str:
         "",
         "## What is in it",
         "",
-        f"- `{evidence_verify.TOOL_OUTPUTS_NAME}`: {answers} tool calls in the order they were made. "
-        "Each has the tool name, its arguments, the answer returned to the client "
-        "(or the error message), and the stored responses it used.",
-        f"- `{evidence_verify.CAPTURE_MANIFEST_NAME}`: {len(capture['upstream'])} upstream responses. "
-        "Each has its request method and URL, HTTP status, receive time, selected headers "
-        "and two digests. The body of a POST request is not stored; the arguments of the "
-        "tool call carry its inputs.",
-        "- `upstream/`: the response bodies exactly as received, gzip-compressed, "
-        "one file per distinct body.",
-        f"- `{evidence_verify.MANIFEST_NAME}`: the SHA-256 of every other file. The SHA-256 of this "
-        "file is the package digest; it identifies this exact content.",
+        (
+            f"- `{evidence_verify.TOOL_OUTPUTS_NAME}`: {answers} tool calls in the order "
+            "they were made. Each has the tool name, its arguments, the answer returned "
+            "to the client (or the error message), and the stored responses it used."
+        ),
+        (
+            f"- `{evidence_verify.CAPTURE_MANIFEST_NAME}`: {len(capture['upstream'])} upstream "
+            "responses. Each has its request method and URL, HTTP status, receive time, "
+            "selected headers and two digests. The body of a POST request is not stored; "
+            "the arguments of the tool call carry its inputs."
+        ),
+        (
+            "- `upstream/`: the response bodies exactly as received, gzip-compressed, "
+            "one file per distinct body."
+        ),
+        (
+            f"- `{evidence_verify.MANIFEST_NAME}`: the SHA-256 of every other file. The "
+            "SHA-256 of this file is the package digest; it identifies this exact content."
+        ),
         "- `verify.py`: an offline checker that needs only the Python standard library.",
         "",
         "## Sessions",
@@ -521,30 +531,40 @@ def _package_readme(capture: dict[str, Any], answers: int) -> str:
         "python -I verify.py",
         "```",
         "",
-        "Run it from the unpacked package, or pass it the path of the zip file. "
-        "It opens no network connection. `-I` keeps Python from importing modules "
-        "out of the package directory. A pass means that the files are the ones "
-        "the manifest lists, that the stored bytes reproduce the digests recorded "
-        "for them, that each answer is unchanged, and that every source digest an "
-        "answer quotes is the digest of a response stored for that same tool call.",
+        (
+            "Run it from the unpacked package, or pass it the path of the zip file. "
+            "It opens no network connection. `-I` keeps Python from importing modules "
+            "out of the package directory. A pass means that the files are the ones "
+            "the manifest lists, that the stored bytes reproduce the digests recorded "
+            "for them, that each answer is unchanged, and that every source digest an "
+            "answer quotes is the digest of a response stored for that same tool call."
+        ),
         "",
-        "This `verify.py` came with the package. If you do not trust whoever sent "
-        "it, use a verifier you obtained yourself: `uniprot-mcp --verify-evidence=PATH` "
-        "from an installed release, or `src/uniprot_mcp/evidence_verify.py` from the "
-        "project's repository. The manifest lists the digest of the packaged copy, "
-        "so it can be compared with the released file.",
+        (
+            "This `verify.py` came with the package. If you do not trust whoever sent "
+            "it, use a verifier you obtained yourself: `uniprot-mcp --verify-evidence=PATH` "
+            "from an installed release, or `src/uniprot_mcp/evidence_verify.py` from the "
+            "project's repository. The manifest lists the digest of the packaged copy, "
+            "so it can be compared with the released file."
+        ),
         "",
         "## What a pass does not show",
         "",
-        "- It does not authenticate UniProt, NCBI or AlphaFold DB as the origin of "
-        "the stored bytes, and nothing is signed. A package rebuilt with different "
-        "content verifies too. To detect a later substitution, record the package "
-        "digest somewhere this package cannot reach.",
-        "- It does not show that an answer is scientifically correct, or that the "
-        "tool derived it correctly from the stored responses.",
-        "- It does not show what the sources return today. For a UniProt record, "
-        "the `uniprot_provenance_verify` tool compares a recorded URL, release and "
-        "digest with the current response.",
+        (
+            "- It does not authenticate UniProt, NCBI or AlphaFold DB as the origin of "
+            "the stored bytes, and nothing is signed. A package rebuilt with different "
+            "content verifies too. To detect a later substitution, record the package "
+            "digest somewhere this package cannot reach."
+        ),
+        (
+            "- It does not show that an answer is scientifically correct, or that the "
+            "tool derived it correctly from the stored responses."
+        ),
+        (
+            "- It does not show what the sources return today. For a UniProt record, "
+            "the `uniprot_provenance_verify` tool compares a recorded URL, release and "
+            "digest with the current response."
+        ),
         "",
         "## Digests",
         "",
@@ -556,8 +576,10 @@ def _package_readme(capture: dict[str, Any], answers: int) -> str:
     lines += [f"- `{host}`: {terms[host]}" for host in sorted(terms)]
     lines += [
         "",
-        "Cite the sources when you reuse their data. UniProt asks for a citation of "
-        "the UniProt Consortium; see https://www.uniprot.org/help/publications.",
+        (
+            "Cite the sources when you reuse their data. UniProt asks for a citation of "
+            "the UniProt Consortium; see https://www.uniprot.org/help/publications."
+        ),
         "",
     ]
     return "\n".join(lines)

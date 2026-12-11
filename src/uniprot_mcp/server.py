@@ -1434,36 +1434,50 @@ def _format_evidence_package(
     lines = [
         "## Evidence package",
         "",
-        f"**Recorded so far:** {package.answers} answers, {package.upstream_records} "
-        f"upstream responses, {len(package.sessions)} session(s)",
+        (
+            f"**Recorded so far:** {package.answers} answers, {package.upstream_records} "
+            f"upstream responses, {len(package.sessions)} session(s)"
+        ),
         f"**Package digest (SHA-256 of MANIFEST.sha256):** `{package.package_sha256}`",
         "",
-        "The digest identifies the package that would be written now. Quote it in a "
-        "report to tie the report to this exact record. It changes when another answer "
-        "is recorded, and when the server is upgraded, because a package carries its "
-        "version's verifier; asking for this summary does not change it.",
+        (
+            "The digest identifies the package that would be written now. Quote it in a "
+            "report to tie the report to this exact record. It changes when another answer "
+            "is recorded, and when the server is upgraded, because a package carries its "
+            "version's verifier; asking for this summary does not change it."
+        ),
         "",
-        f"**To write the package**, set `{CACHE_DIR_ENV}` to `{directory}` and run, on the "
-        "machine where the server runs:",
+        (
+            f"**To write the package**, set `{CACHE_DIR_ENV}` to `{directory}` and run, on "
+            "the machine where the server runs:"
+        ),
         "",
         f"    {command}",
         "",
-        f"It writes `{package.file_name}` under `{directory}/exports/` and checks the file "
-        "before reporting it. No tool of this server writes the package.",
+        (
+            f"It writes `{package.file_name}` under `{directory}/exports/` and checks the "
+            "file before reporting it. No tool of this server writes the package."
+        ),
         "",
-        "**To check a package offline**, unpack it and run `python -I verify.py`, or run "
-        "`uniprot-mcp --verify-evidence=PATH`. Neither opens a network connection.",
+        (
+            "**To check a package offline**, unpack it and run `python -I verify.py`, or "
+            "run `uniprot-mcp --verify-evidence=PATH`. Neither opens a network connection."
+        ),
         "",
-        "The package shows what was received and answered. It does not authenticate the "
-        "upstream sources, it is not signed, and it does not assess whether an answer is "
-        "correct.",
+        (
+            "The package shows what was received and answered. It does not authenticate "
+            "the upstream sources, it is not signed, and it does not assess whether an "
+            "answer is correct."
+        ),
     ]
     if package.incomplete_journal_lines:
         lines += [
             "",
-            f"_{package.incomplete_journal_lines} journal line(s) could not be read and are "
-            "left out. A line is cut short when a server process stops while writing it; "
-            "no completed record is lost that way._",
+            (
+                f"_{package.incomplete_journal_lines} journal line(s) could not be read and "
+                "are left out. A line is cut short when a server process stops while writing "
+                "it; no completed record is lost that way._"
+            ),
         ]
     return "\n".join(lines)
 

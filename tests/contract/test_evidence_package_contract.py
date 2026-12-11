@@ -84,7 +84,6 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv(CACHE_READ_ONLY_ENV, raising=False)
     monkeypatch.delenv(PIN_RELEASE_ENV, raising=False)
     monkeypatch.setattr(evidence, "_recorder", None)
-    monkeypatch.setattr(evidence, "_recorder_dir", None)
     return directory
 
 

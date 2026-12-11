@@ -64,7 +64,6 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv(CACHE_READ_ONLY_ENV, raising=False)
     monkeypatch.delenv(PIN_RELEASE_ENV, raising=False)
     monkeypatch.setattr(evidence, "_recorder", None)
-    monkeypatch.setattr(evidence, "_recorder_dir", None)
     return tmp_path
 
 
@@ -73,7 +72,6 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(CACHE_DIR_ENV, raising=False)
     monkeypatch.delenv(CACHE_READ_ONLY_ENV, raising=False)
     monkeypatch.setattr(evidence, "_recorder", None)
-    monkeypatch.setattr(evidence, "_recorder_dir", None)
 
 
 @pytest.fixture
@@ -202,7 +200,7 @@ async def test_read_only_directory_is_replayed_from_and_never_written(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     sealed = {"source": "UniProt", "release": "2025_01", "response_sha256": "5" * 64}
-    ProvenanceCache(store).write(ENTRY_URL, '{"sealed": true}', sealed)  # type: ignore[arg-type]
+    ProvenanceCache(store).write(ENTRY_URL, '{"sealed": true}', sealed)
     before = {name: (store / name).read_bytes() for name in _listing(store)}
     monkeypatch.setenv(CACHE_READ_ONLY_ENV, "1")
 
@@ -374,10 +372,16 @@ async def test_record_files_are_created_for_their_owner_only(store: Path, unipro
     assert path.exists()
 
 
+def test_the_store_reads_the_pin_from_the_variable_the_client_reads() -> None:
+    """``evidence`` names the variable instead of importing ``client``, which imports it."""
+    assert evidence._PIN_RELEASE_ENV == PIN_RELEASE_ENV
+
+
 def test_one_recorder_per_directory(store: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     first = evidence.active_recorder()
     assert first is not None
     assert evidence.active_recorder() is first
+    assert first.base_dir == store
     assert first.root == store / "evidence"
     monkeypatch.setenv(CACHE_DIR_ENV, str(store / "other"))
     second = evidence.active_recorder()
