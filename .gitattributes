@@ -10,3 +10,6 @@ LICENSE text eol=lf
 NOTICE  text eol=lf
 
 *.tsv text eol=lf
+
+# Exported evidence packages are archives: never normalise them.
+*.zip binary

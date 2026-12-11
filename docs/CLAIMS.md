@@ -200,14 +200,22 @@ An answer that cannot be recorded is not returned.
   by the command line in a separate process; `verify.py` run in a
   separate Python process in isolated mode with site-packages disabled,
   before and after a stored response is changed; the verifier's imports
-  checked against the standard library; the built wheel checked for the
-  verifier; the verifier run on the stored 2026-10-15 TP53 capture.
+  checked against the standard library and its syntax against Python
+  3.8; the built wheel checked for the verifier; the verifier run on the
+  stored 2026-10-15 TP53 capture.
+- `examples/captures/2026-12-11_tp53_r175h_evidence_package/` — a
+  package the installed server recorded live on 2026-12-11 (UniProt
+  release 2026_04, ClinVar, AlphaFold DB) and exported. The same contract
+  test verifies it with the current verifier and with the copy it
+  carries.
 
 **Verify.**
 ```bash
 pytest tests/unit/test_evidence_store.py tests/unit/test_evidence_verify.py \
        tests/contract/test_evidence_package_contract.py -v
-python src/uniprot_mcp/evidence_verify.py examples/captures/2026-10-15_tp53_r175h
+python -I src/uniprot_mcp/evidence_verify.py examples/captures/2026-10-15_tp53_r175h
+python -I src/uniprot_mcp/evidence_verify.py \
+    examples/captures/2026-12-11_tp53_r175h_evidence_package/uniprot-evidence-704aa2ff4846453c.zip
 ```
 
 **Limitation.** A pass shows internal consistency. It does not
@@ -222,9 +230,11 @@ release pin refuses and a response that was retried are not stored; the
 call is recorded with the error it returned. The body of a POST request
 is not stored; the arguments of the tool call carry its inputs. The
 package digest depends on the server version as well as on the record,
-because a package carries that version's verifier. No live upstream was
-used in these tests: every response in them is mocked, except the stored
-TP53 capture.
+because a package carries that version's verifier. The tests use no
+live upstream: every response in them is mocked, except the bytes stored
+in the two captures. The 2026-12-11 package is one live run on Linux
+with Python 3.12; the verifier alone was also run under Python 3.8 to
+3.13 on Linux that day.
 
 **Last reviewed:** 2026-12-11.
 

@@ -19,6 +19,13 @@ Run it from the repository root:
 pytest -q tests/contract/test_tp53_capture_binding.py
 ```
 
+The same five calls were recorded again on 2026-12-11, this time by the
+server itself, and exported as an evidence package:
+[captures/2026-12-11_tp53_r175h_evidence_package/](captures/2026-12-11_tp53_r175h_evidence_package/).
+The zip there carries its own offline checker; unpack it and run
+`python -I verify.py`. `tests/contract/test_evidence_package_contract.py`
+checks it on every CI run.
+
 **Evidence boundary:** Reproducing source bytes does not independently
 validate clinical interpretation. A ClinVar germline classification is not
 a somatic treatment recommendation, and a global AlphaFold pLDDT is not

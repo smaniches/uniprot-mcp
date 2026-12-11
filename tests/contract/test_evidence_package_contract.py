@@ -13,6 +13,8 @@ Binds what the README says about the evidence package to behaviour.
   Python 3.8 syntax, and the built wheel carries it byte for byte.
 - The same verifier passes on the capture recorded on 2026-10-15, which
   predates the file manifest.
+- The package the server recorded live on 2026-12-11 still verifies, with
+  this revision's verifier and with the copy it carries.
 - A record that cannot be written reaches the client as an error and never
   as an answer.
 """
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -41,6 +44,9 @@ from uniprot_mcp.server import mcp
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURE = ROOT / "examples" / "captures" / "2026-10-15_tp53_r175h"
+EXAMPLE = ROOT / "examples" / "captures" / "2026-12-11_tp53_r175h_evidence_package"
+EXAMPLE_DIGEST = "704aa2ff4846453c91ca04e85efe878bdd7b229efcf80f9c87ed55146b8825b0"
+EXAMPLE_ZIP = EXAMPLE / f"uniprot-evidence-{EXAMPLE_DIGEST[:16]}.zip"
 VERIFIER = Path(evidence_verify.__file__)
 VERIFIER_SOURCE = VERIFIER.read_bytes()
 
@@ -288,6 +294,44 @@ def test_verifier_passes_on_the_capture_recorded_before_the_manifest_existed() -
         "citations": "PASS",
     }
     assert (report["upstream_records"], report["answers"]) == (7, 5)
+
+
+@pytest.mark.skipif(not EXAMPLE_ZIP.exists(), reason="example package not present")
+def test_package_recorded_live_on_2026_12_11_still_verifies(tmp_path: Path) -> None:
+    """A package written by an earlier revision must stay checkable."""
+    report = evidence_verify.verify_package(EXAMPLE_ZIP)
+    assert report["ok"] is True
+    assert {check["id"]: check["status"] for check in report["checks"]} == {
+        "files": "PASS",
+        "records": "PASS",
+        "answers": "PASS",
+        "citations": "PASS",
+    }
+    assert report["package_sha256"] == EXAMPLE_DIGEST
+    assert (report["upstream_records"], report["answers"]) == (7, 5)
+
+    calls, packaged_verifier = _packaged_calls_and_verifier(EXAMPLE_ZIP)
+    assert [call["tool"] for call in calls] == [
+        "uniprot_search",
+        "uniprot_features_at_position",
+        "uniprot_lookup_variant",
+        "uniprot_resolve_clinvar",
+        "uniprot_get_alphafold_confidence",
+    ]
+    assert all(call["outcome"] == "ok" for call in calls)
+
+    # The verifier the package carries, alone, as its recipient would run it.
+    unpacked = _unpack(EXAMPLE_ZIP, tmp_path / "unpacked")
+    assert (unpacked / "verify.py").read_bytes() == packaged_verifier
+    alone = _run(sys.executable, "-I", "-S", str(unpacked / "verify.py"), cwd=tmp_path)
+    assert alone.returncode == 0, alone.stdout + alone.stderr
+    assert f"Package digest (SHA-256 of MANIFEST.sha256): {EXAMPLE_DIGEST}" in alone.stdout
+    assert "RESULT: PASS" in alone.stdout
+
+    # The README beside the file states the digest of the package and of the zip.
+    readme = (EXAMPLE / "README.md").read_text(encoding="utf-8")
+    assert EXAMPLE_DIGEST in readme
+    assert hashlib.sha256(EXAMPLE_ZIP.read_bytes()).hexdigest() in readme
 
 
 def test_readme_says_what_a_pass_does_not_show() -> None:

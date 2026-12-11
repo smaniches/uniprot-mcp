@@ -356,6 +356,11 @@ scientifically correct.
 The package digest depends on the record and on the server version that
 builds the package, because a package carries that version's `verify.py`.
 
+A package recorded live on 2026-12-11 is in
+[examples/captures/2026-12-11_tp53_r175h_evidence_package/](examples/captures/2026-12-11_tp53_r175h_evidence_package/):
+five TP53 R175H calls against UniProt, ClinVar and AlphaFold DB. Unpack
+it and run its `verify.py` to see what a recipient sees.
+
 The layout extends the one used for the
 [October 2026 TP53 capture](examples/captures/2026-10-15_tp53_r175h/).
 `verify.py` runs on that capture too; it predates the file manifest, so
