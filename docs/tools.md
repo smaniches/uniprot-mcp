@@ -1,8 +1,9 @@
 # Tools reference
 
-`uniprot-mcp` ships **41 tools** across eight families. All
+`uniprot-mcp` ships **42 tools** across eight families. All
 read-only (`readOnlyHint: true`). All but `uniprot_replay_from_cache`
-interact with at least one upstream service (`openWorldHint: true`).
+and `uniprot_evidence_package` interact with at least one upstream
+service (`openWorldHint: true`).
 
 ## Core UniProtKB (10)
 
@@ -93,7 +94,7 @@ and in [the threat model](THREAT_MODEL.md#t3b-cross-origin-allowlist-for-non-uni
 | `uniprot_resolve_clinvar` | eutils.ncbi.nlm.nih.gov | Human UniProt entries only (NCBI taxon 9606); ClinVar classifications by gene + optional protein change, not transferable to nonhuman orthologs. |
 | `uniprot_get_publications` | rest.uniprot.org | Pure-Python over the entry's references — listed here because it complements the cross-origin enrichment. |
 
-## Composition + provenance (5)
+## Composition + provenance (6)
 
 | Tool | Purpose |
 |---|---|
@@ -102,6 +103,31 @@ and in [the threat model](THREAT_MODEL.md#t3b-cross-origin-allowlist-for-non-uni
 | `uniprot_target_dossier` | One-call comprehensive characterisation: nine sections in one structured report. |
 | `uniprot_provenance_verify` | Re-fetch a previously recorded URL and compare release + canonical SHA-256. Six verdicts (`verified` / `incomplete_evidence` / `release_drift` / `hash_drift` / `release_and_hash_drift` / `url_unreachable`). |
 | `uniprot_replay_from_cache` | Read a cached UniProt response without hitting the upstream. Opt-in via `UNIPROT_MCP_CACHE_DIR`. |
+| `uniprot_evidence_package` | Report what the local record holds and the digest of the package it makes: `scope` is `session` (this server process) or `all`. Reads the local record only, contacts no upstream service and writes nothing. Opt-in via `UNIPROT_MCP_CACHE_DIR`. |
+
+### The local record and its package
+
+With `UNIPROT_MCP_CACHE_DIR` set, the server records every upstream
+response a tool uses, with its bytes exactly as received, and every
+answer a tool returns. `uniprot_evidence_package` is the one tool whose
+calls are not recorded, so asking for the digest does not change it.
+
+No tool writes the package. A person runs
+`uniprot-mcp --export-evidence` (`=latest`, the default, `=all`, or a
+session identifier), which writes one zip under `<dir>/exports/` and
+checks it before reporting it. `uniprot-mcp --verify-evidence=PATH`, or
+the `verify.py` inside the zip (`python -I verify.py`), checks a package
+offline with the Python standard library only.
+
+With `UNIPROT_MCP_CACHE_READ_ONLY=1` the server reads the directory for
+`uniprot_replay_from_cache` and writes nothing to it: no replay entry, no
+record, no package.
+
+The verifier reports four checks: the files match the manifest; the
+stored bytes reproduce their recorded digests; the answers are intact;
+every source digest an answer quotes belongs to a response stored for
+that same call. It does not authenticate the upstream sources, nothing is
+signed, and it does not assess whether an answer is correct.
 
 ## Cross-cutting input validation
 

@@ -33,12 +33,12 @@ uniprot-mcp --self-test
 Expected output:
 
 ```
-[tools] registered: 41/41
+[tools] registered: 42/42
 [live] P04637 -> TP53 OK
 [PASS]
 ```
 
-This confirms the binary works, all 41 tools registered, and a live
+This confirms the binary works, all 42 tools registered, and a live
 UniProt fetch succeeds.
 
 ## 3. Run one UniProt query (~30 s)

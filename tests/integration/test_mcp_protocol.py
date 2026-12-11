@@ -88,16 +88,17 @@ async def test_mcp_handshake_and_tool_inventory() -> None:
         # full set against `.well-known/mcp.json`.
         missing_core = EXPECTED_CORE_TOOLS - names
         assert not missing_core, f"missing core tools: {sorted(missing_core)}"
-        # Sanity: server registers the v1.1.0 surface (41 tools). If
-        # the count drops below the v1.0.1 baseline, that's a regression.
+        # Sanity: the server registers 42 tools. If the count drops
+        # below the v1.0.1 baseline, that's a regression.
         assert len(names) >= 38, f"only {len(names)} tools; expected at least 38"
 
-        # ``uniprot_replay_from_cache`` is the one tool that intentionally
-        # does NOT carry ``openWorldHint`` — it reads only the local cache
-        # and never touches the network. README documents this explicitly:
-        # "All but uniprot_replay_from_cache interact with at least one
-        # upstream service (openWorldHint: true)".
-        no_openworld = {"uniprot_replay_from_cache"}
+        # ``uniprot_replay_from_cache`` and ``uniprot_evidence_package``
+        # are the two tools that intentionally do NOT carry
+        # ``openWorldHint``: they read only the local directory and never
+        # touch the network. README documents this explicitly: "All but
+        # uniprot_replay_from_cache and uniprot_evidence_package interact
+        # with at least one upstream service (openWorldHint: true)".
+        no_openworld = {"uniprot_replay_from_cache", "uniprot_evidence_package"}
         for t in listed["result"]["tools"]:
             ann = t.get("annotations", {})
             assert ann.get("readOnlyHint") is True, f"{t['name']} missing readOnlyHint"

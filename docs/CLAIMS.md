@@ -9,9 +9,9 @@ Last full review: **2026-05-26**.
 
 ---
 
-## C1. 41 tools across 8 families
+## C1. 42 tools across 8 families
 
-**Claim (README, OVERVIEW.md).** The server exposes 41 read-only MCP
+**Claim (README, OVERVIEW.md).** The server exposes 42 read-only MCP
 tools organised into eight endpoint families.
 
 **Evidence.**
@@ -25,16 +25,18 @@ tools organised into eight endpoint families.
 **Verify.**
 ```bash
 grep -c "@mcp.tool" src/uniprot_mcp/server.py
-# expected: 41
+# expected: 42
 pytest tests/contract/test_manifest_consistency.py -v
 ```
 
-**Limitation.** The count includes `uniprot_replay_from_cache`, which
-is a read primitive over an externally-populated cache directory (not
-a tool that contacts UniProt). All 41 tools are registered and
-callable; the count is mechanically verified by CI.
+**Limitation.** The count includes two tools that contact no upstream
+service: `uniprot_replay_from_cache`, which reads a saved response, and
+`uniprot_evidence_package`, which reports on the local record. All 42
+tools are registered and callable; the count is mechanically verified by
+CI. "Read-only" describes the tools: with `UNIPROT_MCP_CACHE_DIR` set the
+server process itself writes a local record (see C5 and C5b).
 
-**Last reviewed:** 2026-05-26.
+**Last reviewed:** 2026-12-11.
 
 ---
 
@@ -138,31 +140,93 @@ reproducibility of a historical answer, use the UniProt FTP snapshot.
 
 ---
 
-## C5. Offline replay via `uniprot_replay_from_cache` (read primitive)
+## C5. Offline replay via `uniprot_replay_from_cache`
 
-**Claim (README).** `uniprot_replay_from_cache` reads a previously
-recorded response from `$UNIPROT_MCP_CACHE_DIR` without hitting
-UniProt.
+**Claim (README).** With `UNIPROT_MCP_CACHE_DIR` set, the server saves
+every UniProt response it accepts in answer to a GET request, and
+`uniprot_replay_from_cache` reads a saved response without hitting
+UniProt. With `UNIPROT_MCP_CACHE_READ_ONLY=1` as well, the server reads
+the directory and writes nothing to it.
 
 **Evidence.**
 - `src/uniprot_mcp/cache.py` — `ProvenanceCache` class.
+- `src/uniprot_mcp/client.py` — `_write_replay_entry`, called from
+  `UniProtClient._req` after the release pin has accepted the response.
 - `src/uniprot_mcp/server.py` — tool registration.
 - `tests/unit/test_cache.py` — unit tests for read/write/miss paths.
+- `tests/unit/test_evidence_store.py` —
+  `test_every_accepted_uniprot_response_becomes_a_replay_entry`,
+  `test_release_pin_refuses_a_response_before_it_is_recorded`,
+  `test_without_the_variable_nothing_is_written`,
+  `test_read_only_directory_is_replayed_from_and_never_written`.
 
 **Verify.**
 ```bash
-pytest tests/unit/test_cache.py -v
+pytest tests/unit/test_cache.py tests/unit/test_evidence_store.py -v
 ```
 
-**Limitation.** This is a **read primitive**. The server never writes
-to the cache: automatic write-through is not wired into the request
-path. The directory has to be populated by user code that calls
-`ProvenanceCache.write` or writes the documented JSON shape; the
-repository ships no capture script. The earlier claim that
-every successful response is mirrored to disk was explicitly retracted
-in v1.1.3 (see CHANGELOG.md).
+**Limitation.** One entry per URL, replaced by the next response for the
+same URL; a JSON and a FASTA response for one URL share an entry. Only
+UniProt responses are saved for replay; ClinVar and AlphaFold DB
+responses, and the response to an ID-mapping submission, are kept in the
+evidence record (C5b), not here. An entry is a plain file: anyone who can
+write to the directory can change it, and the tool does not detect that.
+A directory that was populated by hand before this release is added to,
+and its entries replaced, unless the read-only switch is set. The v1.1.2
+wording that promised this behaviour before it existed was retracted in
+v1.1.3 (see CHANGELOG.md); the write path is new in this release.
 
-**Last reviewed:** 2026-11-11.
+**Last reviewed:** 2026-12-11.
+
+---
+
+## C5b. A recorded piece of work can be exported and checked offline
+
+**Claim (README).** With `UNIPROT_MCP_CACHE_DIR` set, every upstream
+response a tool uses and every answer a tool returns is recorded;
+`uniprot-mcp --export-evidence` writes them as one zip; the `verify.py`
+in the zip checks it offline with the Python standard library only; and
+`uniprot_evidence_package` reports the digest that package will have.
+An answer that cannot be recorded is not returned.
+
+**Evidence.**
+- `src/uniprot_mcp/evidence.py` — recorder, in-memory package, export.
+- `src/uniprot_mcp/evidence_verify.py` — the verifier, shipped in each
+  package as `verify.py`.
+- `tests/unit/test_evidence_store.py`, `tests/unit/test_evidence_verify.py`
+  — unit and property tests, including one tampering test per check.
+- `tests/contract/test_evidence_package_contract.py` — the same flow
+  through the registered MCP `tools/call` handler; the package written
+  by the command line in a separate process; `verify.py` run in a
+  separate Python process in isolated mode with site-packages disabled,
+  before and after a stored response is changed; the verifier's imports
+  checked against the standard library; the built wheel checked for the
+  verifier; the verifier run on the stored 2026-10-15 TP53 capture.
+
+**Verify.**
+```bash
+pytest tests/unit/test_evidence_store.py tests/unit/test_evidence_verify.py \
+       tests/contract/test_evidence_package_contract.py -v
+python src/uniprot_mcp/evidence_verify.py examples/captures/2026-10-15_tp53_r175h
+```
+
+**Limitation.** A pass shows internal consistency. It does not
+authenticate UniProt, NCBI or AlphaFold DB as the origin of the bytes;
+nothing is signed, so a package rebuilt with different content verifies
+too; there is no trusted timestamp. The `verify.py` inside a package is
+as trustworthy as the package. A pass does not show that an answer was
+derived correctly from the stored responses, or that it is
+scientifically correct. The store is not tamper-evident and has no size
+limit. A UniProt response with an HTTP error status, a response the
+release pin refuses and a response that was retried are not stored; the
+call is recorded with the error it returned. The body of a POST request
+is not stored; the arguments of the tool call carry its inputs. The
+package digest depends on the server version as well as on the record,
+because a package carries that version's verifier. No live upstream was
+used in these tests: every response in them is mocked, except the stored
+TP53 capture.
+
+**Last reviewed:** 2026-12-11.
 
 ---
 

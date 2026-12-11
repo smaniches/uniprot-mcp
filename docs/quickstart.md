@@ -24,7 +24,7 @@ uniprot-mcp --self-test
 Expected output:
 
 ```
-[tools] registered: 41/41
+[tools] registered: 42/42
 [live] P04637 -> TP53 OK
 [PASS]
 ```
@@ -48,7 +48,7 @@ on Windows it lives under `%APPDATA%\Claude\`):
 ```
 
 Restart Claude Desktop. Type `/mcp` in any conversation; you should
-see the 41 tools listed.
+see the 42 tools listed.
 
 For **strict release pinning** (any drift raises an error):
 
@@ -63,7 +63,9 @@ For **strict release pinning** (any drift raises an error):
 }
 ```
 
-For the **local provenance cache** (replay any past answer offline):
+To **record the work** (every response the tools use and every answer
+they give, exportable as one archive that verifies offline, and
+replayable with `uniprot_replay_from_cache`):
 
 ```json
 {

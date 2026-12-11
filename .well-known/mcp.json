@@ -72,6 +72,7 @@
     "uniprot_resolve_clinvar",
     "uniprot_target_dossier",
     "uniprot_replay_from_cache",
+    "uniprot_evidence_package",
     "uniprot_provenance_verify",
     "uniprot_get_active_sites",
     "uniprot_get_processing_features",

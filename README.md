@@ -112,12 +112,12 @@ Issues / corrections welcome at https://github.com/smaniches/uniprot-mcp/issues.
 
 | | uniprot-mcp | Vanilla LLM + WebFetch | A typical bio-MCP |
 |---|---|---|---|
-| Tool surface | **41 tools, 8 families** | none — caller writes URLs | usually 5–10 |
+| Tool surface | **42 tools, 8 families** | none — caller writes URLs | usually 5–10 |
 | Source provenance | provider • date • URL • SHA-256 (release where available) | none | sometimes URL only |
 | UniProt REST verification | `uniprot_provenance_verify` compares recorded UniProt REST responses; external ClinVar/AlphaFold origins are outside its scope | varies | varies |
 | Release pinning | `--pin-release=YYYY_MM` raises on drift | n/a | n/a |
 | Benchmark protocol | 30 pre-registered prompts with a SHA-256-sealed answer key on `main` and an answer verifier; no system has been evaluated against it yet | n/a | n/a |
-| Local provenance cache | `uniprot_replay_from_cache` read primitive (automatic cache write-through is not wired into the request path — see [§Provenance & verification](#provenance--verification)) | n/a | n/a |
+| Local record of the work | opt-in: every response a tool uses and every answer it gives is recorded on your disk, and `uniprot-mcp --export-evidence` writes them as one archive that verifies offline — see [§Evidence package](#evidence-package) | n/a | rare |
 | Clinical primitives | sequence chemistry / position-aware features / HGVS variant lookup / disease associations / AlphaFold pLDDT / ClinVar | none | none |
 | Composition tool | `uniprot_target_dossier` — one call, nine sections | n/a | n/a |
 | Input validation | regex + length cap before any HTTP call | none | partial |
@@ -136,11 +136,12 @@ file an issue and I will update the comparison.
 
 ---
 
-## Tools (41)
+## Tools (42)
 
 Eight endpoint families. All read-only (`readOnlyHint: true`). All
-but `uniprot_replay_from_cache` interact with at least one upstream
-service (`openWorldHint: true`). No UniProt API key required.
+but `uniprot_replay_from_cache` and `uniprot_evidence_package` interact
+with at least one upstream service (`openWorldHint: true`). No UniProt
+API key required.
 
 ### Core UniProtKB (10)
 
@@ -226,7 +227,7 @@ The only tools that consult origins outside `rest.uniprot.org`. Each is document
 | `uniprot_resolve_clinvar` | `eutils.ncbi.nlm.nih.gov` | Human UniProt entries only (NCBI taxon 9606); ClinVar classifications by gene + optional protein change, not transferable to nonhuman orthologs. |
 | `uniprot_get_publications` | `rest.uniprot.org` | Pure-Python over the entry's references — listed here because it complements the cross-origin enrichment. |
 
-### Composition + provenance (5)
+### Composition + provenance (6)
 
 | Tool | Purpose |
 |---|---|
@@ -235,6 +236,7 @@ The only tools that consult origins outside `rest.uniprot.org`. Each is document
 | `uniprot_target_dossier` | One-call comprehensive characterisation: nine sections — identity / function / chemistry / structure / drug-target / disease / variants / functional annotations / cross-refs. |
 | `uniprot_provenance_verify` | Re-fetch a previously recorded URL and compare release tag + canonical response SHA-256. Six verdicts (`verified`, `incomplete_evidence`, `release_drift`, `hash_drift`, `release_and_hash_drift`, `url_unreachable`) each with an advice string. |
 | `uniprot_replay_from_cache` | Read a cached UniProt response without hitting the upstream. Opt-in via `UNIPROT_MCP_CACHE_DIR`. |
+| `uniprot_evidence_package` | Report what the local record holds and the digest of the package it makes. Reads the local record only and writes nothing. Opt-in via `UNIPROT_MCP_CACHE_DIR`; see [§Evidence package](#evidence-package). |
 
 ---
 
@@ -283,12 +285,85 @@ uniprot-mcp
 # $UNIPROT_MCP_CACHE_DIR/<sha256(url)>.json if present.
 ```
 
-> **Status note.** `uniprot_replay_from_cache` is a **read primitive**.
-> The server never writes to the cache: automatic write-through is not
-> wired into the request path. Entries have to be put there by your own
-> code, either by calling `ProvenanceCache.write` or by writing the
-> documented JSON shape to the directory (see `src/uniprot_mcp/cache.py`).
-> The repository ships no capture script for this.
+With the variable set, the server saves every UniProt response it accepts
+in answer to a GET request as a replay entry: one entry per URL, replaced
+by the next response for the same URL, so a JSON and a FASTA response for
+one URL share an entry. A response refused by the release pin is not
+saved. `uniprot_replay_from_cache` reads those entries and never contacts
+UniProt. With the variable unset the server writes nothing to disk.
+
+If you already point the variable at a directory of entries you wrote
+yourself, the server now adds to it and replaces entries that have the
+same URL. Set `UNIPROT_MCP_CACHE_READ_ONLY=1` as well to keep a directory
+for replay only: the server then writes nothing to it.
+
+## Evidence package
+
+With `UNIPROT_MCP_CACHE_DIR` set, the server also keeps a record of the
+work itself under `<dir>/evidence/`: every upstream response a tool used,
+with its bytes exactly as received, and every answer a tool returned,
+with the responses it used. ClinVar and AlphaFold DB responses are
+recorded the same way as UniProt ones. Recording fails closed: when a
+record cannot be written, the tool returns an error and no answer.
+
+Three kinds of response are not stored: a UniProt response with an HTTP
+error status, a response the release pin refused, and any response that
+was retried (HTTP 429 or 5xx). A call that fails for one of those reasons
+is still recorded, with the error it returned.
+
+`uniprot_evidence_package` reports how much has been recorded and the
+digest the package would have if it were written now. It writes nothing,
+so every tool stays read-only, and calls to it are not recorded, so
+asking does not change the digest. Quote the digest in a report to tie
+the report to the record.
+
+A person writes the package, on the machine where the server runs:
+
+```bash
+export UNIPROT_MCP_CACHE_DIR=~/.uniprot-mcp-record
+uniprot-mcp --export-evidence        # the most recent session; =all for every session
+# {"path": ".../exports/uniprot-evidence-<digest>.zip", "package_sha256": "...", ...}
+```
+
+The zip holds the answers (`tool_outputs.json`), the upstream responses
+with their digests (`capture_manifest.json`, `upstream/`), a SHA-256 for
+every file (`MANIFEST.sha256`) and `verify.py`. Whoever receives it can
+check it offline with nothing but Python 3.8 or later:
+
+```bash
+unzip uniprot-evidence-<digest>.zip -d package && python -I package/verify.py
+# or, with this project installed:
+uniprot-mcp --verify-evidence=uniprot-evidence-<digest>.zip
+```
+
+`-I` keeps Python from importing modules out of the unpacked directory.
+The `verify.py` in a package came with the package. If you do not trust
+whoever sent it, use the second command, which runs the verifier of your
+own installation.
+
+A pass means four things. The files are the ones the manifest lists. The
+stored bytes reproduce the digests recorded for them. Each answer is
+unchanged. Every source digest an answer quotes is the digest of a
+response stored for that same tool call.
+
+A pass does not authenticate UniProt, NCBI or AlphaFold DB as the origin
+of the bytes, and nothing is signed: a package rebuilt with different
+content also verifies. The package digest identifies one exact content;
+record it somewhere the package cannot reach if a later substitution has
+to be detectable. A pass says nothing about whether an answer is
+scientifically correct.
+
+The package digest depends on the record and on the server version that
+builds the package, because a package carries that version's `verify.py`.
+
+The layout extends the one used for the
+[October 2026 TP53 capture](examples/captures/2026-10-15_tp53_r175h/).
+`verify.py` runs on that capture too; it predates the file manifest, so
+that one check is reported as skipped.
+
+The record holds the queries made and the answers given. It stays on
+your disk and is sent nowhere (see [`PRIVACY.md`](PRIVACY.md)). Nothing
+limits its size: prune the directory yourself.
 
 The [October 2026 TP53 example](examples/01_clinical_variant_interpretation.jsonl)
 preserves actual upstream response bytes and verifies them offline.
@@ -396,9 +471,9 @@ For pinned, reproducibility-grade access:
 }
 ```
 
-To enable `uniprot_replay_from_cache` reads against a cache directory
-you have populated yourself (automatic write-through is not wired into
-the request path — see [§Provenance & verification](#provenance--verification)):
+To record the responses the server uses and the answers it gives (see
+[§Evidence package](#evidence-package)), which also enables
+`uniprot_replay_from_cache`:
 
 ```json
 {
@@ -423,7 +498,7 @@ claude mcp add uniprot -- uniprot-mcp
 
 ```bash
 uniprot-mcp --self-test
-# [tools] registered: 41/41
+# [tools] registered: 42/42
 # [live] P04637 -> TP53 OK
 # [PASS]
 ```
@@ -479,14 +554,24 @@ uniprot_provenance_verify(
 The verdict is determined by the live upstream response; no match is
 pre-asserted.
 
-**5. Replay a previously-cached answer offline (read primitive — see status note below).**
+**5. Replay a saved UniProt response offline.**
 
 ```bash
-# Pre-condition: $UNIPROT_MCP_CACHE_DIR/<sha256(url)>.json already exists,
-# written by your own code. Automatic cache write-through is not wired
-# into the request path, and the repository ships no capture script.
-export UNIPROT_MCP_CACHE_DIR=~/sealed-cache
+# With UNIPROT_MCP_CACHE_DIR set, each UniProt response the server accepts is
+# saved as $UNIPROT_MCP_CACHE_DIR/<sha256(url)>.json, one entry per URL.
+export UNIPROT_MCP_CACHE_DIR=~/.uniprot-mcp-record
 > uniprot_replay_from_cache("https://rest.uniprot.org/uniprotkb/P04637")
+```
+
+**6. File the evidence for a piece of work.**
+
+```text
+> (work through the target with the tools above, with UNIPROT_MCP_CACHE_DIR set)
+> What has been recorded for this session?
+→ uniprot_evidence_package()
+   # answers and responses recorded so far, and the digest of the package they make
+$ uniprot-mcp --export-evidence
+$ unzip uniprot-evidence-<digest>.zip -d package && python -I package/verify.py
 ```
 
 ---

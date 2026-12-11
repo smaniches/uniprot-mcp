@@ -10,6 +10,8 @@ This document describes what data flows through `uniprot-mcp` when you run it, w
 
 `uniprot-mcp` is a **stateless** MCP server. It does not collect, store, or transmit personal data anywhere. It calls **three** external services: the public [UniProt REST API](https://rest.uniprot.org) (most tools), [AlphaFold-DB](https://alphafold.ebi.ac.uk) (only `uniprot_get_alphafold_confidence`), and [NCBI eutils ClinVar](https://eutils.ncbi.nlm.nih.gov) (only `uniprot_resolve_clinvar`). It writes one log file: standard error on the host that runs it. That is the entire privacy surface — the per-origin breakdown is in [§Third parties](#third-parties) below.
 
+One opt-in exception, added on 2026-12-11: if you set `UNIPROT_MCP_CACHE_DIR`, the server keeps a record of the tool calls made and the upstream responses used, in that directory on your disk. It is never transmitted. What it holds is listed under [§What is stored](#what-is-stored).
+
 If you are evaluating this for HIPAA, GDPR, or institutional IRB review: there is no PII / PHI handling, no analytics, no telemetry, no third-party SDK, no remote write. The risk surface is identical to running `curl https://rest.uniprot.org/...`, `curl https://alphafold.ebi.ac.uk/...`, or `curl https://eutils.ncbi.nlm.nih.gov/...` on the same machine.
 
 ---
@@ -35,7 +37,7 @@ If you are evaluating this for HIPAA, GDPR, or institutional IRB review: there i
                                                             └────────►
 ```
 
-1. **MCP client → uniprot-mcp**: tool name + arguments arrive over stdio. The client decides what arguments to send; this server does not log them outside the local stderr stream.
+1. **MCP client → uniprot-mcp**: tool name + arguments arrive over stdio. The client decides what arguments to send; this server does not log them outside the local stderr stream and, when you have turned recording on, the local record described under [§What is stored](#what-is-stored).
 2. **uniprot-mcp → UniProt**: a standard HTTPS request to `rest.uniprot.org` carrying a `User-Agent` (`uniprot-mcp/<version> (+repo URL)`) and `Accept` header. **No API key, no cookie, no session, no IP-tracking signature beyond what every HTTPS client sends.**
 3. **UniProt → uniprot-mcp**: JSON or FASTA response. We extract release headers (`X-UniProt-Release`, `X-UniProt-Release-Date`) for the provenance footer.
 4. **uniprot-mcp → MCP client**: formatted Markdown / JSON / FASTA, including the provenance footer (release, retrieved-at timestamp, query URL).
@@ -47,7 +49,13 @@ The diagram above shows the primary UniProt flow. Two specific tools — `unipro
 ## What is stored
 
 - **In memory, transiently**: the most recent successful response's `Provenance` record (release, URL, timestamp). Discarded on next request or process exit.
-- **On disk**: nothing, by default. The server has no database, no cache directory, no configuration file beyond what the Python interpreter loads at startup.
+- **On disk**: nothing, by default. The server has no database and no configuration file beyond what the Python interpreter loads at startup.
+- **On disk, only if you set `UNIPROT_MCP_CACHE_DIR`**: a record of the work, in that directory.
+  - For every tool call: the tool name, its arguments as given, the answer returned or the error message, and the start and end times.
+  - For every upstream response a tool used: the request method and URL, the `Accept` header sent, the status, the body as received, and six response headers (content type, the two UniProt release headers, the API deployment date, `Date`, `Last-Modified`). No other header is kept.
+  - One replay entry per UniProt URL, for `uniprot_replay_from_cache`.
+
+  Nothing in the directory is transmitted. No tool writes a file on request: the server process writes the record as it answers, and `uniprot-mcp --export-evidence`, which a person runs from a shell, copies one session or all of them into a zip file under `<dir>/exports/`. Who receives that file is that person's decision. Arguments are stored as given, so a query that contains personal or confidential information is stored with it. The directory is not encrypted, has no size limit and no retention period: protecting and deleting it is up to you. Set `UNIPROT_MCP_CACHE_READ_ONLY=1` to keep a directory for replay only; the server then writes nothing to it.
 - **In logs (stderr)**: the tool name, exception class on failure, and at debug level the request URL. **Tool arguments are not logged at INFO level by default.** Stderr is captured by whatever supervisor runs the process (Claude Desktop, systemd, Docker), not by this project.
 
 ---

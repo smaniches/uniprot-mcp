@@ -42,6 +42,9 @@ from typing import Any, TypedDict
 
 import httpx
 
+from uniprot_mcp import evidence
+from uniprot_mcp.cache import ProvenanceCache, cache_dir_from_env, cache_is_read_only
+
 BASE_URL = "https://rest.uniprot.org"
 # Curated allowlist of cross-origin endpoints uniprot-mcp may consult.
 # Each entry expands the threat surface (declared in docs/THREAT_MODEL.md
@@ -245,6 +248,7 @@ __all__ = [
     "UntrustedRedirectError",
     "canonical_response_hash",
     "parse_retry_after",
+    "record_response",
 ]
 
 
@@ -325,6 +329,43 @@ def canonical_response_hash(response: httpx.Response) -> str:
     return hashlib.sha256(response.content).hexdigest()
 
 
+def record_response(response: httpx.Response, canonical_sha256: str | None = None) -> None:
+    """Hand an upstream response to the evidence store when one is enabled.
+
+    ``canonical_sha256`` is the digest already computed for the response's
+    provenance record; it is computed here when the caller has none. With
+    ``UNIPROT_MCP_CACHE_DIR`` unset this returns without hashing anything.
+    """
+    if evidence.active_recorder() is None:
+        return
+    evidence.capture_response(
+        method=response.request.method,
+        url=str(response.url),
+        status=response.status_code,
+        headers=response.headers,
+        body=response.content,
+        accept=response.request.headers.get("accept", ""),
+        canonical_sha256=canonical_sha256 or canonical_response_hash(response),
+    )
+
+
+def _write_replay_entry(response: httpx.Response, provenance: Provenance) -> None:
+    """Save a UniProt response for ``uniprot_replay_from_cache`` when the cache is enabled.
+
+    One entry per URL, replaced by the next response for the same URL. A
+    failed write raises :class:`~uniprot_mcp.evidence.EvidenceStoreError`,
+    like every other write to the configured directory. Nothing is saved
+    when ``UNIPROT_MCP_CACHE_READ_ONLY`` is set.
+    """
+    cache_dir = cache_dir_from_env()
+    if cache_dir is None or cache_is_read_only():
+        return
+    try:
+        ProvenanceCache(cache_dir).write(provenance["url"], response.text, provenance)
+    except OSError as exc:
+        raise evidence.write_failure("The replay cache") from exc
+
+
 async def _get_with_retry(
     client: httpx.AsyncClient, url: str, *, params: dict[str, Any] | None = None
 ) -> httpx.Response:
@@ -351,6 +392,7 @@ async def _get_with_retry(
                 last_detail = f"HTTP {resp.status_code}"
                 await asyncio.sleep(1.5 ** (attempt + 1))
                 continue
+            record_response(resp)
             return resp
         except httpx.TimeoutException:
             last_detail = "timeout"
@@ -443,6 +485,9 @@ class UniProtClient:
 
         On success the response provenance is recorded for
         :attr:`last_provenance` and the pinned release (if any) is enforced.
+        With ``UNIPROT_MCP_CACHE_DIR`` set, the accepted response is also
+        written to the evidence store and the replay cache before it is
+        returned; a response refused by the release pin is not.
         """
         client = await self._get_client()
         headers = {"Accept": accept} if accept else {}
@@ -466,6 +511,8 @@ class UniProtClient:
                         observed=provenance["release"],
                         url=str(resp.url),
                     )
+                record_response(resp, provenance["response_sha256"])
+                _write_replay_entry(resp, provenance)
                 _request_provenance.set(provenance)
                 return resp
             except httpx.TimeoutException:
@@ -562,6 +609,9 @@ class UniProtClient:
                         observed=provenance["release"],
                         url=str(resp.url),
                     )
+                # The job identifier decides which status URL is polled next,
+                # so the response that carried it belongs in the record.
+                record_response(resp, provenance["response_sha256"])
                 _request_provenance.set(provenance)
                 job_id: str = resp.json()["jobId"]
                 return job_id

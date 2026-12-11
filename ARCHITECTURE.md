@@ -68,6 +68,12 @@ Three modules, in strict dependency order: `formatters` (pure) ←
    are not retried — they are the caller's bug, not a transient failure.
 6. **ID-mapping polling is bounded.** 30 attempts at 1s intervals, then
    `TimeoutError`. Never unbounded.
+7. **The server writes to disk only when asked to, and then fails
+   closed.** With `UNIPROT_MCP_CACHE_DIR` unset nothing is written. With
+   it set, `evidence` (the record of responses and answers) and the
+   replay cache are the only writers, they write only under that
+   directory, and an answer whose record cannot be written is not
+   returned. No tool writes a file on request.
 
 ## Why FastMCP?
 
@@ -117,7 +123,11 @@ miss.
 - **Caching / persistence.** UniProt's rate limits are generous and
   per-call latency is low. Caching inside the MCP would create stale-
   data bugs. If callers want caching, they should do it at the agent
-  level.
+  level. Recording is not caching: with `UNIPROT_MCP_CACHE_DIR` set the
+  server writes down what it received and what it answered
+  (`evidence.py`), and still answers every request from the live
+  upstream. Only `uniprot_replay_from_cache` reads a saved response, and
+  only when asked to.
 - **Writing to UniProt.** The API is read-only upstream. `readOnlyHint:
   true` on every tool.
 - **Remote / streamable HTTP transport.** stdio is what Claude

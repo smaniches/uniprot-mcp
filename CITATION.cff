@@ -4,7 +4,7 @@ title: "uniprot-mcp: A Model Context Protocol server for the UniProt protein kno
 abstract: >-
   uniprot-mcp is a Model Context Protocol (MCP) server that exposes the
   UniProt protein knowledgebase to LLM-driven agents such as Claude. It
-  ships 41 read-only tools across eight families: search and lookup;
+  ships 42 read-only tools across eight families: search and lookup;
   structural cross-references (PDB, AlphaFold per-residue pLDDT bands);
   variants and disease (ClinVar bridge, position-aware variant lookup,
   OMIM); biomedical features (position-aware feature intersection,

@@ -125,20 +125,23 @@ rather than transparently rewrite the request.
 
 `UNIPROT_MCP_CACHE_DIR=/path/to/cache` opts in to local caching.
 
-**Scope in v1.1.x — read primitive only.** The cache is a *read*
-surface for offline replay. `uniprot_replay_from_cache(url)` reads
-from `<cache_dir>/<sha256(url)>.json` and returns the record without
-hitting UniProt. **Automatic cache write-through is not currently wired
-into the request path; cache entries must be populated explicitly or by
-an external capture workflow.**
-Today the cache directory must be populated externally — either by a
-prior export, or by tests that explicitly call `ProvenanceCache.write`.
-This was clarified in v1.1.3 (see `CHANGELOG.md` — the v1.1.2 wording
-that promised "every successful response is mirrored to disk" was
-retracted).
+With the variable set, the server saves every UniProt response it
+accepts to `<cache_dir>/<sha256(url)>.json`, replacing the entry for the
+same URL, and `uniprot_replay_from_cache(url)` returns a saved entry
+without hitting UniProt. A response refused by the release pin is not
+saved. (The v1.1.2 wording promised this before it existed and was
+retracted in v1.1.3; see `CHANGELOG.md`.)
 
-When the cache is populated, each entry is a JSON record with the
-schema:
+The same variable turns on the evidence record under
+`<cache_dir>/evidence/`: every upstream response a tool used, with its
+bytes exactly as received, and every answer a tool returned.
+`uniprot_evidence_package` reports what is recorded and the digest of
+the package it makes; `uniprot-mcp --export-evidence` writes that package
+as one zip, and the `verify.py` inside it checks the package offline. See
+the README's Evidence package section for what a pass does and does not
+show.
+
+Each replay entry is a JSON record with the schema:
 
 ```json
 {

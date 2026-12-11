@@ -6,7 +6,7 @@ Use `uniprot-mcp` to find proteins, assemble protein, target, and variant eviden
 
 The complete tool catalog remains available for specialized research workflows.
 
-## Tool surface (41)
+## Tool surface (42)
 
 | Family | Tools | Question it answers |
 |---|---|---|
@@ -17,7 +17,7 @@ The complete tool catalog remains available for specialized research workflows.
 | **Structured cross-DB resolvers** | 4 | "what PDB / AlphaFold / InterPro / ChEMBL records exist?" |
 | **Biomedical features** | 7 | "what's at residue 175 / is R175H known / what diseases / what's the chemistry / where are the active sites / how is it processed / what PTMs?" |
 | **Cross-origin enrichment** | 3 | "AlphaFold pLDDT / ClinVar significance / publications" |
-| **Composition + provenance** | 5 | "give me a full target dossier / verify a recorded provenance / replay from cache / orthology / evidence-quality summary" |
+| **Composition + provenance** | 6 | "give me a full target dossier / verify a recorded provenance / replay from cache / what has been recorded for this work / orthology / evidence-quality summary" |
 
 [Full list →](tools.md)
 
@@ -56,7 +56,7 @@ uniprot-mcp --self-test
 
 | Layer | State |
 |---|---|
-| Tool surface | **41 tools** across 8 families |
+| Tool surface | **42 tools** across 8 families |
 | Tests | Offline suite on every push plus an opt-in live integration suite; current counts via `pytest --collect-only` |
 | Static analysis | **mypy strict** + **ruff** + **bandit** + **pip-audit** clean |
 | Provenance verification | **Live round-trip-tested against real UniProt** |

@@ -3,10 +3,13 @@
 Opt-in via the ``UNIPROT_MCP_CACHE_DIR`` environment variable, which
 names the directory the :func:`uniprot_replay_from_cache` MCP tool reads
 from. Cache entries are written by :meth:`ProvenanceCache.write` (one
-JSON file per request URL, keyed by the SHA-256 of the URL); automatic
-write-through of every live response is not currently wired into the
-request path. Replaying a recorded entry lets agents (or human auditors)
-re-read it *without* hitting the upstream — useful for:
+JSON file per request URL, keyed by the SHA-256 of the URL). With the
+variable set, :meth:`uniprot_mcp.client.UniProtClient._req` writes an
+entry for every UniProt response it accepts, replacing the entry for the
+same URL. Set ``UNIPROT_MCP_CACHE_READ_ONLY=1`` as well to use a directory
+for replay only: the server then writes nothing to it. Replaying a
+recorded entry lets agents (or human auditors) re-read it *without*
+hitting the upstream — useful for:
 
   - Reproducing a year-old answer from a sealed cache snapshot.
   - Working offline / behind air-gaps.
@@ -44,6 +47,9 @@ if TYPE_CHECKING:
     from uniprot_mcp.client import Provenance
 
 CACHE_DIR_ENV = "UNIPROT_MCP_CACHE_DIR"
+CACHE_READ_ONLY_ENV = "UNIPROT_MCP_CACHE_READ_ONLY"
+
+_OFF_VALUES = frozenset({"", "0", "false", "no", "off"})
 
 
 def cache_dir_from_env() -> Path | None:
@@ -51,6 +57,17 @@ def cache_dir_from_env() -> Path | None:
     is disabled (env var unset or empty)."""
     raw = os.environ.get(CACHE_DIR_ENV, "").strip()
     return Path(raw).expanduser().resolve() if raw else None
+
+
+def cache_is_read_only() -> bool:
+    """Whether the server must leave the configured directory unwritten.
+
+    ``UNIPROT_MCP_CACHE_READ_ONLY`` set to ``1`` (any value other than
+    ``0``, ``false``, ``no`` or ``off`` counts) keeps a directory for
+    ``uniprot_replay_from_cache`` only: the server saves no replay entry
+    and keeps no evidence record there.
+    """
+    return os.environ.get(CACHE_READ_ONLY_ENV, "").strip().lower() not in _OFF_VALUES
 
 
 def key_for(url: str) -> str:
@@ -135,7 +152,9 @@ class ProvenanceCache:
 
 __all__ = [
     "CACHE_DIR_ENV",
+    "CACHE_READ_ONLY_ENV",
     "ProvenanceCache",
     "cache_dir_from_env",
+    "cache_is_read_only",
     "key_for",
 ]

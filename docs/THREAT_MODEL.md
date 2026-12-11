@@ -114,6 +114,8 @@ We **do not** defend against full host compromise (root on the user's machine). 
 - `id_mapping_results` polling capped at **30 iterations** (≈ 30 seconds total wall-clock at 1 s spacing); `TimeoutError` raised after.
 - httpx timeout: `TIMEOUT=30.0` seconds per request.
 
+**Residual risk.** The opt-in local record (`UNIPROT_MCP_CACHE_DIR`, see T13) grows with every call and has no size cap. When a write fails, for example on a full disk, the tool call fails and no answer is returned; nothing is dropped silently. Whoever turns recording on has to watch the directory's size.
+
 ### T6 — Error-channel exfiltration
 
 **Scenario.** Upstream returns an error containing user-identifying detail (an API key, a session token, a stack trace from UniProt's internal services). Our tool returns that string to the LLM, which logs it.
@@ -121,6 +123,7 @@ We **do not** defend against full host compromise (root on the user's machine). 
 **Mitigations.**
 - `_safe_error` in `src/uniprot_mcp/server.py` **never** echoes upstream exception text. Only a stable string: `"Error in <tool>: upstream request failed; see server logs for details."`.
 - `_InputError` is forwarded because it is our own validation output — agent-actionable, not upstream-controllable.
+- `EvidenceStoreError` is forwarded for the same reason: its messages are fixed text written in `src/uniprot_mcp/evidence.py` that names no path and carries nothing an upstream sent. The one variable part is a session identifier, and only names of the form the recorder itself generates are read as sessions.
 - Full detail is `logger.exception`-ed to stderr; the LLM sees only the sanitised version.
 - Pinned by `tests/unit/test_server_validation.py::test_safe_error_hides_internal_exception_text`.
 
@@ -135,6 +138,17 @@ scientific conclusion, immutable audit-log retention, or legal
 non-repudiation. A regulated workflow must separately design and
 verify its evidence retention, provenance integrity, and scientific
 review controls; this repository does not supply or require them.
+
+With `UNIPROT_MCP_CACHE_DIR` set, the server also keeps the bytes it
+received and the answers it gave, and `uniprot-mcp --export-evidence`
+writes them as a package whose `verify.py` checks, offline, that every
+digest an answer quotes is the digest of a stored response. That narrows
+what has to be taken on trust about an answer. It does not change the
+position above: the package is not signed and carries no trusted
+timestamp, and anyone who can write to the directory, or who rebuilds the
+package, can produce one that verifies. The `verify.py` inside a package
+is as trustworthy as the package; a recipient who does not trust the
+sender should run a copy obtained independently.
 
 ### T8 — Supply-chain compromise
 
@@ -151,7 +165,11 @@ review controls; this repository does not supply or require them.
 
 **Scenario.** Attacker induces us to cache an incorrect value that a later caller trusts.
 
-**Mitigations.** We do not cache upstream responses in-process. Every `_req` invocation hits live UniProt. Reproducibility-via-cache lives one tier up (the orchestrator's response store), not here.
+**Mitigations.** No tool answers from a cache except `uniprot_replay_from_cache`, which is a separate tool and labels its output as a cache replay. Every other call hits the live upstream; nothing is cached in-process.
+
+With `UNIPROT_MCP_CACHE_DIR` set, the server writes a replay entry for each UniProt response it accepted, which means over HTTPS, from the pinned origin, and after the release pin if one is set. A response the pin refuses is not saved.
+
+**Residual risk.** Replay entries are plain files. Anyone who can write to the directory can change what the replay tool returns, and the replay tool does not compare an entry with its recorded digest. Protect the directory with file-system permissions. For a directory that must not change, set `UNIPROT_MCP_CACHE_READ_ONLY=1`: the server then reads it and writes nothing to it.
 
 ### T10 — Fork-PR injection via GitHub Actions
 
@@ -177,6 +195,20 @@ review controls; this repository does not supply or require them.
 - Free-text `query` and organism-name inputs are length-bounded and remain Unicode by design. Applying NFKC globally would alter legitimate scientific text and does not constitute a general Unicode-confusable defense, so the server does not normalize those fields indiscriminately.
 
 **Residual risk.** Visually confusable characters in legitimate free-text can produce a different upstream query than a human intended. If a future field requires canonicalization, it should get a field-specific normalization/confusable policy and regression tests rather than a global text transform.
+
+### T13 — Disclosure or alteration of the local record
+
+**Scenario.** Recording is on (`UNIPROT_MCP_CACHE_DIR`). The directory, or a package exported from it, reaches someone it was not meant for, or is changed by someone with access to it.
+
+**Mitigations.**
+- Off by default. With the variable unset the server writes nothing to disk.
+- The record is written only under the directory the operator named and is never transmitted.
+- No tool writes or exports a file on request, so a prompt cannot make the server produce one. `uniprot-mcp --export-evidence` runs from a shell.
+- Only six response headers are stored (content type, release and date headers). Cookies and other headers never reach the store.
+- Error messages name no path. `uniprot_evidence_package` and `uniprot_replay_from_cache` do show the configured directory to the client, which needs it to tell the operator where to run the export.
+- An exported package is checked before it is reported and deleted if it fails.
+
+**Residual risk.** The record holds every tool call's arguments and answer, unencrypted, with no retention limit. It is not tamper-evident: someone who can write to the directory can alter it, and a package built from an altered record verifies. To detect a later change, record a package digest somewhere the directory's writers cannot reach.
 
 ---
 

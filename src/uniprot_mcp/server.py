@@ -1,4 +1,4 @@
-"""TOPOLOGICA UniProt MCP Server. 41 tools. FastMCP. stdio transport.
+"""TOPOLOGICA UniProt MCP Server. 42 tools. FastMCP. stdio transport.
 
 Hardened against the common class of MCP-server defects:
 
@@ -18,6 +18,14 @@ Hardened against the common class of MCP-server defects:
   into strict release pinning: a successful response from any other
   release raises ``ReleaseMismatchError`` and the tool returns an
   agent-safe error envelope.
+- With ``UNIPROT_MCP_CACHE_DIR`` set, every upstream response a tool
+  uses and every answer it returns is recorded in a local evidence store
+  (:mod:`uniprot_mcp.evidence`). ``uniprot_evidence_package`` reports
+  what is recorded and the digest of the package it would make, and
+  ``uniprot-mcp --export-evidence`` writes that package as one archive
+  that verifies offline. Recording fails closed: an answer that cannot be
+  recorded is not returned. No tool writes a file, and with the variable
+  unset the server writes nothing to disk.
 - Module-level lazy client avoids the FastMCP lifespan ctx-injection
   race that broke ``Failed to connect`` in the first implementation.
 
@@ -35,6 +43,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Final, NoReturn
 
 import httpx
@@ -43,10 +52,13 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
+from uniprot_mcp import evidence, evidence_verify
 from uniprot_mcp.cache import (
     CACHE_DIR_ENV,
+    CACHE_READ_ONLY_ENV,
     ProvenanceCache,
     cache_dir_from_env,
+    cache_is_read_only,
 )
 from uniprot_mcp.client import (
     ACCESSION_RE,
@@ -66,6 +78,7 @@ from uniprot_mcp.client import (
     UntrustedRedirectError,
     _enforce_uniprot_origin,
     canonical_response_hash,
+    record_response,
 )
 from uniprot_mcp.eco import ECO_HUMAN_LABELS, confidence_markdown_lines, score_evidence
 from uniprot_mcp.formatters import (
@@ -118,7 +131,39 @@ logger = logging.getLogger("topologica.uniprot")
 logger.addHandler(logging.StreamHandler(sys.stderr))
 logger.setLevel(logging.INFO)
 
-mcp = FastMCP("topologica_uniprot_mcp")
+# Tools whose calls are not recorded. ``uniprot_evidence_package`` reports
+# on the record and is not an answer about a protein; recording it would
+# change the package digest it has just reported.
+_UNRECORDED_TOOLS: Final[frozenset[str]] = frozenset({"uniprot_evidence_package"})
+
+_ToolFn = Callable[..., Awaitable[str]]
+
+
+class _RecordingFastMCP(FastMCP):
+    """FastMCP whose tools are recorded in the evidence store while it is enabled.
+
+    Only the public ``tool`` decorator is extended: each tool function is
+    wrapped by :func:`uniprot_mcp.evidence.recorded_tool` before it is
+    registered, and the wrapped function is what this module exposes. The
+    wrapper keeps the function's signature and docstring, so the published
+    tool schemas are unchanged.
+    """
+
+    def tool(self, *args: Any, **kwargs: Any) -> Callable[[_ToolFn], _ToolFn]:
+        """Register a tool, recording its calls unless it is in ``_UNRECORDED_TOOLS``."""
+        register = super().tool(*args, **kwargs)
+        declared_name = args[0] if args else kwargs.get("name")
+
+        def decorate(fn: _ToolFn) -> _ToolFn:
+            name = declared_name or fn.__name__
+            recorded = fn if name in _UNRECORDED_TOOLS else evidence.recorded_tool(name, fn)
+            register(recorded)
+            return recorded
+
+        return decorate
+
+
+mcp = _RecordingFastMCP("topologica_uniprot_mcp")
 
 # Input caps. Short enough to block abuse, long enough for any realistic query.
 MAX_ACCESSION_LEN: Final[int] = 20
@@ -402,6 +447,10 @@ def _safe_error(tool: str, exc: BaseException) -> str:
             f"{exc.observed!r} at {exc.url}. Re-run against a release-{exc.pinned} "
             f"snapshot or unset {PIN_RELEASE_ENV}."
         )
+    if isinstance(exc, evidence.EvidenceStoreError):
+        # Safe to pass on: these messages are fixed text that names no path
+        # (see ``EvidenceStoreError``). The path stays in the server log.
+        return f"Evidence store error in {tool}: {exc}"
     # Do not echo the raw exception text; agents sometimes treat it as data.
     return f"Error in {tool}: upstream request failed; see server logs for details."
 
@@ -1335,6 +1384,149 @@ async def uniprot_replay_from_cache(url: str, response_format: str = "markdown")
         _raise_tool_error("uniprot_replay_from_cache", exc)
 
 
+EvidenceScopeParam = Annotated[
+    str,
+    Field(
+        description=(
+            "'session' (default) for what this server process has recorded, or 'all' for "
+            "every session in the configured directory. Any other value is rejected."
+        )
+    ),
+]
+
+
+def _package_summary(package: evidence.EvidencePackage) -> dict[str, Any]:
+    """The fields that identify an evidence package, for either output format."""
+    return {
+        "package_sha256": package.package_sha256,
+        "file_name": package.file_name,
+        "sessions": list(package.sessions),
+        "answers": package.answers,
+        "upstream_records": package.upstream_records,
+        "incomplete_journal_lines": package.incomplete_journal_lines,
+    }
+
+
+def _evidence_state(fmt: str, *, recording: bool, note: str) -> str:
+    """Render the two states in which there is no package to describe."""
+    if fmt == "json":
+        state = {"recording": recording, "answers": 0, "upstream_records": 0, "note": note}
+        return json.dumps(state, indent=2, ensure_ascii=False)
+    return f"## Evidence package\n\n_{note}_"
+
+
+def _format_evidence_package(
+    package: evidence.EvidencePackage, *, directory: str, export_argument: str, fmt: str
+) -> str:
+    """Render what is recorded and how to write it out, as JSON or Markdown."""
+    command = f"uniprot-mcp --export-evidence={export_argument}"
+    if fmt == "json":
+        return json.dumps(
+            {
+                "recording": True,
+                **_package_summary(package),
+                "export": {"environment": {CACHE_DIR_ENV: directory}, "command": command},
+                "verify_offline": "python -I verify.py",
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    lines = [
+        "## Evidence package",
+        "",
+        f"**Recorded so far:** {package.answers} answers, {package.upstream_records} "
+        f"upstream responses, {len(package.sessions)} session(s)",
+        f"**Package digest (SHA-256 of MANIFEST.sha256):** `{package.package_sha256}`",
+        "",
+        "The digest identifies the package that would be written now. Quote it in a "
+        "report to tie the report to this exact record. It changes when another answer "
+        "is recorded, and when the server is upgraded, because a package carries its "
+        "version's verifier; asking for this summary does not change it.",
+        "",
+        f"**To write the package**, set `{CACHE_DIR_ENV}` to `{directory}` and run, on the "
+        "machine where the server runs:",
+        "",
+        f"    {command}",
+        "",
+        f"It writes `{package.file_name}` under `{directory}/exports/` and checks the file "
+        "before reporting it. No tool of this server writes the package.",
+        "",
+        "**To check a package offline**, unpack it and run `python -I verify.py`, or run "
+        "`uniprot-mcp --verify-evidence=PATH`. Neither opens a network connection.",
+        "",
+        "The package shows what was received and answered. It does not authenticate the "
+        "upstream sources, it is not signed, and it does not assess whether an answer is "
+        "correct.",
+    ]
+    if package.incomplete_journal_lines:
+        lines += [
+            "",
+            f"_{package.incomplete_journal_lines} journal line(s) could not be read and are "
+            "left out. A line is cut short when a server process stops while writing it; "
+            "no completed record is lost that way._",
+        ]
+    return "\n".join(lines)
+
+
+@mcp.tool(
+    name="uniprot_evidence_package",
+    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+)
+async def uniprot_evidence_package(
+    scope: EvidenceScopeParam = "session", response_format: ResponseFormatParam = "markdown"
+) -> str:
+    """Describe the evidence package for the answers given so far.
+
+    While ``UNIPROT_MCP_CACHE_DIR`` is set, the server records every upstream
+    response a tool uses and every answer it returns. This tool reports how
+    much has been recorded and the digest the package would have if it were
+    written now, and gives the command that writes it. It reads the local
+    record only: it contacts no upstream service and writes no file. Calls
+    to it are not recorded, so asking does not change the digest.
+
+    The package is one zip file: the answers, the response bodies exactly as
+    received, their digests, a manifest with a SHA-256 for every file, and
+    ``verify.py``, which checks the package offline with only the Python
+    standard library. Quote the package digest in a report to tie the report
+    to this exact record; the digest changes when another answer is recorded.
+
+    The package shows what was received and answered. It does not
+    authenticate the upstream sources, it is not signed, and it does not
+    assess whether an answer is correct."""
+    try:
+        _check_format(response_format)
+        if scope not in {"session", "all"}:
+            raise _InputError("scope must be 'session' or 'all'")
+        recorder = evidence.active_recorder()
+        if recorder is None:
+            if cache_dir_from_env() is not None:
+                note = (
+                    f"Recording is off: {CACHE_READ_ONLY_ENV} is set, so the server reads the "
+                    f"directory named by {CACHE_DIR_ENV} and writes nothing to it."
+                )
+            else:
+                note = (
+                    f"Recording is off. Set {CACHE_DIR_ENV} to a directory before starting "
+                    "the server to record the responses it uses and the answers it gives."
+                )
+            return _evidence_state(response_format, recording=False, note=note)
+        session = recorder.session_id if scope == "session" else "all"
+        directory = recorder.root.parent
+        try:
+            package = await asyncio.to_thread(evidence.build_package, directory, session=session)
+        except evidence.NothingRecordedError:
+            return _evidence_state(
+                response_format,
+                recording=True,
+                note="Recording is on, and nothing has been recorded yet.",
+            )
+        return _format_evidence_package(
+            package, directory=str(directory), export_argument=session, fmt=response_format
+        )
+    except Exception as exc:
+        _raise_tool_error("uniprot_evidence_package", exc)
+
+
 @mcp.tool(
     name="uniprot_resolve_clinvar",
     annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
@@ -2236,6 +2428,8 @@ async def _provenance_verify_impl(
             report["url_resolves"] = False
             report["error"] = type(exc).__name__
             return _format_verify_report(report, response_format)
+        # The re-fetched response is evidence for the verdict below.
+        record_response(resp)
         report["url_resolves"] = resp.is_success
         report["http_status"] = resp.status_code
         if not resp.is_success:
@@ -2391,6 +2585,7 @@ def _self_test() -> int:
         "uniprot_resolve_clinvar",
         "uniprot_target_dossier",
         "uniprot_replay_from_cache",
+        "uniprot_evidence_package",
         "uniprot_provenance_verify",
         "uniprot_get_active_sites",
         "uniprot_get_processing_features",
@@ -2438,9 +2633,53 @@ def _self_test() -> int:
     return rc
 
 
+def _export_evidence_cli(session: str) -> int:
+    """``--export-evidence``: write a package from the configured directory.
+
+    ``session`` is ``latest``, ``all`` or a session identifier. Writes the
+    package path and digest to stdout and returns a process exit status.
+    """
+    cache_dir = cache_dir_from_env()
+    if cache_dir is None:
+        sys.stderr.write(f"ERROR: --export-evidence needs {CACHE_DIR_ENV} to name the directory\n")
+        return 2
+    if cache_is_read_only():
+        sys.stderr.write(
+            f"ERROR: {CACHE_READ_ONLY_ENV} is set, so nothing is written under {CACHE_DIR_ENV}; "
+            "unset it to write a package\n"
+        )
+        return 2
+    try:
+        path, package = evidence.export_package(cache_dir, session=session)
+    except evidence.EvidenceStoreError as exc:
+        sys.stderr.write(f"ERROR: no package was written: {exc}\n")
+        return 1
+    written = {"path": str(path), **_package_summary(package), "verified": True}
+    sys.stdout.write(json.dumps(written, indent=2, ensure_ascii=False) + "\n")
+    return 0
+
+
 def main() -> None:
-    """Console-script entry point: parse ``--pin-release`` / ``--self-test`` and run the server."""
+    """Console-script entry point.
+
+    ``--pin-release=YYYY_MM`` pins the UniProt release for the server it
+    then starts. Three flags do their work and exit: ``--self-test`` runs a
+    live smoke check, ``--export-evidence[=latest|all|SESSION]`` writes an
+    evidence package from ``UNIPROT_MCP_CACHE_DIR``, and
+    ``--verify-evidence=PATH`` checks a package offline. With none of the
+    three the server runs.
+    """
     args = sys.argv[1:]
+    for arg in args:
+        if arg.startswith("--verify-evidence="):
+            sys.exit(evidence_verify.main([arg.split("=", 1)[1]]))
+        if arg == "--verify-evidence":
+            sys.stderr.write(
+                "ERROR: --verify-evidence requires a path (e.g. --verify-evidence=package.zip)\n"
+            )
+            sys.exit(2)
+        if arg == "--export-evidence" or arg.startswith("--export-evidence="):
+            sys.exit(_export_evidence_cli(arg.partition("=")[2] or "latest"))
     # ``--pin-release=YYYY_MM`` opts into strict release pinning. The flag
     # is consumed here and forwarded as an environment variable so the
     # lazily-constructed UniProtClient picks it up at first instantiation.

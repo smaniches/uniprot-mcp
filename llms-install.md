@@ -34,4 +34,5 @@ The PyPI distribution is `uniprot-mcp-server`. An unrelated package named `unipr
 Neither is required for normal use:
 
 - `UNIPROT_PIN_RELEASE` — pin responses to a specific UniProt release (for example, `2026_01`) for strict reproducibility.
-- `UNIPROT_MCP_CACHE_DIR` — directory used by `uniprot_replay_from_cache` for offline replay of previously recorded responses.
+- `UNIPROT_MCP_CACHE_DIR` — directory in which the server records every upstream response a tool uses and every answer it returns. `uniprot_evidence_package` reports what is recorded, `uniprot-mcp --export-evidence` writes it as one archive that verifies offline, and `uniprot_replay_from_cache` replays a saved UniProt response. Unset, the server writes nothing to disk.
+- `UNIPROT_MCP_CACHE_READ_ONLY` — set to `1` to keep the directory above for replay only; the server then writes nothing to it.
