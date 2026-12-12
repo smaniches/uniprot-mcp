@@ -39,6 +39,14 @@ release, or this file from the project's repository. ``MANIFEST.sha256``
 lists the digest of the packaged copy, so it can be compared with the
 released one.
 
+A received package is read as hostile input. A zip that holds two files
+with the same name is refused, text taken from the package is shown with
+control characters escaped, and no file larger than ``MAX_FILE_BYTES`` is
+held in memory. A zip is read through its central directory; a program
+that reads a zip front to back can be shown other files by a zip built for
+that, so if you will read the files after unzipping them, check the
+unzipped directory, which is what you will read.
+
 SPDX-License-Identifier: Apache-2.0
 """
 
@@ -50,9 +58,12 @@ import io
 import json
 import re
 import sys
+import unicodedata
 import zipfile
+import zlib
+from collections import Counter
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import IO, Any
 
 MANIFEST_NAME = "MANIFEST.sha256"
 CAPTURE_MANIFEST_NAME = "capture_manifest.json"
@@ -64,6 +75,21 @@ REPLAY_TOOL = "uniprot_replay_from_cache"
 
 # A stored body larger than this is refused instead of decompressed.
 MAX_BODY_BYTES = 512 * 1024 * 1024
+
+# A file that has to be held whole (an index, a compressed body) is refused
+# above this size. A zip member can expand far beyond the size of the zip.
+MAX_FILE_BYTES = 512 * 1024 * 1024
+
+# What reading a zip member can raise when the archive is damaged or uses a
+# feature this interpreter lacks (encryption, an unknown compression method).
+_READ_ERRORS = (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error)
+
+# Characters a terminal acts on instead of showing: controls (escape,
+# carriage return, newline), format characters (bidirectional overrides,
+# zero-width marks), unpaired surrogates, and line or paragraph separators.
+# Package content is shown with these escaped, so a package cannot redraw
+# the report it is being judged by.
+_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 
 # Files an operating system or Python leaves in a folder that has been opened
 # or re-zipped. They are never part of a package. One that the manifest does
@@ -87,6 +113,16 @@ class PackageError(Exception):
     """The package cannot be read as an evidence package at all."""
 
 
+def _printable(text: str) -> str:
+    """``text`` with every character a terminal would act on written as an escape."""
+    return "".join(
+        char.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(char) in _UNPRINTABLE_CATEGORIES
+        else char
+        for char in text
+    )
+
+
 class _Package:
     """Read-only view of a package stored as a directory or as a zip file."""
 
@@ -105,7 +141,18 @@ class _Package:
                 self._zip = zipfile.ZipFile(path)
             except zipfile.BadZipFile as exc:
                 raise PackageError(f"{path} is neither a directory nor a zip file") from exc
-            self._names = sorted(n for n in self._zip.namelist() if not n.endswith("/"))
+            names = [n for n in self._zip.namelist() if not n.endswith("/")]
+            repeated = sorted(name for name, count in Counter(names).items() if count > 1)
+            if repeated:
+                # zipfile reads the last copy; an extractor that keeps the
+                # first, or a viewer that lists both, shows the other one.
+                self._zip.close()
+                raise PackageError(
+                    f"the zip holds more than one file named {_printable(repeated[0])}; "
+                    "extraction tools disagree on which copy they keep, so the package "
+                    "cannot be read unambiguously"
+                )
+            self._names = sorted(names)
         else:
             raise PackageError(f"{path} does not exist")
 
@@ -117,11 +164,31 @@ class _Package:
         """Whether the package holds a file called ``name``."""
         return name in self._names
 
+    def size(self, name: str) -> int:
+        """Size of one file in bytes, uncompressed."""
+        if self._zip is not None:
+            return self._zip.getinfo(name).file_size
+        return (self.path / name).stat().st_size
+
     def read(self, name: str) -> bytes:
-        """Return the bytes of one file."""
+        """Return the bytes of one file, refusing one above ``MAX_FILE_BYTES``."""
+        if self.size(name) > MAX_FILE_BYTES:
+            raise ValueError(f"larger than {MAX_FILE_BYTES} bytes")
         if self._zip is not None:
             return self._zip.read(name)
         return (self.path / name).read_bytes()
+
+    def sha256(self, name: str) -> str:
+        """SHA-256 of one file, read in pieces so that no file is held whole."""
+        digest = hashlib.sha256()
+        zipped = self._zip
+        stream: IO[bytes] = (
+            zipped.open(name) if zipped is not None else (self.path / name).open("rb")
+        )
+        with stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
 
     def close(self) -> None:
         """Release the zip file handle, if there is one."""
@@ -175,7 +242,11 @@ def _load_json(package: _Package, name: str) -> Any:
     if not package.has(name):
         raise PackageError(f"{name} is missing")
     try:
-        return json.loads(package.read(name))
+        data = package.read(name)
+    except (ValueError, *_READ_ERRORS) as exc:
+        raise PackageError(f"{name} cannot be read ({exc})") from exc
+    try:
+        return json.loads(data)
     except ValueError as exc:
         raise PackageError(f"{name} is not valid JSON") from exc
 
@@ -201,7 +272,10 @@ def _check_files(package: _Package) -> tuple[dict[str, Any], str | None]:
             "so an added, removed or replaced file would go unnoticed"
         )
         return check, None
-    manifest_bytes = package.read(MANIFEST_NAME)
+    try:
+        manifest_bytes = package.read(MANIFEST_NAME)
+    except (ValueError, *_READ_ERRORS) as exc:
+        raise PackageError(f"{MANIFEST_NAME} cannot be read ({exc})") from exc
     listed: dict[str, str] = {}
     for number, line in enumerate(manifest_bytes.decode("utf-8", "replace").splitlines(), 1):
         match = _MANIFEST_LINE_RE.match(line)
@@ -226,7 +300,13 @@ def _check_files(package: _Package) -> tuple[dict[str, Any], str | None]:
     for name, digest in sorted(listed.items()):
         if not package.has(name):
             check["failures"].append(f"{name} is in the manifest but not in the package")
-        elif hashlib.sha256(package.read(name)).hexdigest() != digest:
+            continue
+        try:
+            actual = package.sha256(name)
+        except _READ_ERRORS as exc:
+            check["failures"].append(f"{name} cannot be read ({exc})")
+            continue
+        if actual != digest:
             check["failures"].append(f"{name} does not match its manifest digest")
     detail = f"{len(listed)} files listed"
     if incidental:
@@ -270,7 +350,7 @@ def _check_records(package: _Package, records: list[Any]) -> dict[str, Any]:
             continue
         try:
             body = _gunzip_bounded(package.read(body_file))
-        except (OSError, EOFError, ValueError) as exc:
+        except (ValueError, *_READ_ERRORS) as exc:
             check["failures"].append(f"{label}: {body_file} cannot be decompressed ({exc})")
             continue
         if hashlib.sha256(body).hexdigest() != raw:
@@ -426,15 +506,20 @@ def verify_package(path: str | Path) -> dict[str, Any]:
 
 
 def format_report(report: dict[str, Any]) -> str:
-    """Render a report from :func:`verify_package` as plain text."""
-    lines = [f"Evidence package: {report['package']}"]
+    """Render a report from :func:`verify_package` as plain text.
+
+    Text taken from the package (file names, URLs, tool names) is shown with
+    control and format characters escaped, so it cannot move the cursor,
+    hide lines or start new ones in the terminal that displays the report.
+    """
+    lines = [f"Evidence package: {_printable(str(report['package']))}"]
     digest = report["package_sha256"]
     lines.append(f"Package digest (SHA-256 of {MANIFEST_NAME}): {digest or 'none'}")
     lines.append(f"{report['upstream_records']} stored responses, {report['answers']} answers")
     lines.append("")
     for check in report["checks"]:
-        lines.append(f"[{check['status']}] {check['title']}: {check['detail']}")
-        lines.extend(f"    - {failure}" for failure in check["failures"])
+        lines.append(f"[{check['status']}] {check['title']}: {_printable(check['detail'])}")
+        lines.extend(f"    - {_printable(failure)}" for failure in check["failures"])
     lines.append("")
     if report["ok"]:
         lines.append("RESULT: PASS")
@@ -459,7 +544,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = verify_package(target)
     except PackageError as exc:
-        sys.stderr.write(f"Cannot read the package: {exc}\n")
+        sys.stderr.write(f"Cannot read the package: {_printable(str(exc))}\n")
         return 2
     sys.stdout.write((json.dumps(report, indent=2) if as_json else format_report(report)) + "\n")
     return 0 if report["ok"] else 1

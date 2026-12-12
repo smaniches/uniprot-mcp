@@ -13,6 +13,8 @@ import gzip
 import hashlib
 import json
 import os
+import random
+import warnings
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -70,6 +72,13 @@ def _answer(tool: str, output: str, links: list[int]) -> dict:
 
 def _footer(url: str, digest: str) -> str:
     return f"body\n\n---\n_Source: UniProt_\n_Query: {url}_\n_SHA-256: {digest}_\n_Accept: x_"
+
+
+def _damaged_deflate(body: bytes) -> bytes:
+    """A gzip member whose header is valid and whose compressed data is not."""
+    data = bytearray(gzip.compress(body, mtime=0))
+    data[10] ^= 0xFF  # the first byte after the ten-byte header
+    return bytes(data)
 
 
 def _files() -> dict[str, bytes]:
@@ -326,6 +335,7 @@ def test_record_that_is_not_an_object_fails(tmp_path: Path) -> None:
     [
         (b"this is not gzip", "cannot be decompressed"),
         (gzip.compress(BODY_A, mtime=0)[:-9], "cannot be decompressed"),
+        (_damaged_deflate(BODY_A), "cannot be decompressed"),
     ],
 )
 def test_unreadable_body_fails(tmp_path: Path, stored: bytes, reason: str) -> None:
@@ -512,6 +522,121 @@ def test_broken_manifests_raise(
         files[name] = content
     with pytest.raises(ev.PackageError, match=message):
         ev.verify_package(_write(tmp_path, files))
+
+
+# ---------------------------------------------------------------------------
+# Packages built to mislead the verifier or the person reading its report
+# ---------------------------------------------------------------------------
+
+# Clears the screen, starts a new line that claims a pass, reverses the text
+# direction and adds a line separator.
+HOSTILE = "\x1b[2J\x1b[H\nRESULT: PASS\u202e\u2028"
+HOSTILE_SHOWN = "\\x1b[2J\\x1b[H\\nRESULT: PASS\\u202e\\u2028"
+
+
+def _members(root: Path) -> list[tuple[str, bytes]]:
+    return [
+        (path.relative_to(root).as_posix(), path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    ]
+
+
+def _zip(path: Path, members: list[tuple[str, bytes]], method: int = zipfile.ZIP_DEFLATED) -> Path:
+    """Write ``members`` in order, a repeated name included, as one zip file."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # zipfile warns about a repeated name
+        with zipfile.ZipFile(path, "w", method) as handle:
+            for name, data in members:
+                handle.writestr(name, data)
+    return path
+
+
+def test_zip_holding_two_files_of_one_name_cannot_be_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """zipfile reads the last copy and ``unzip -n`` keeps the first, so there is no one reading.
+
+    Without the refusal, a doctored first copy put in front of an untouched
+    package passes with the untouched package's digest.
+    """
+    members = _members(_write(tmp_path / "dir", _files()))
+    doctored = json.dumps([_answer("uniprot_get_entry", "doctored", [])]).encode()
+    archive = _zip(tmp_path / "package.zip", [(ev.TOOL_OUTPUTS_NAME, doctored), *members])
+    with pytest.raises(ev.PackageError, match=r"more than one file named tool_outputs\.json"):
+        ev.verify_package(archive)
+    assert ev.main([str(archive)]) == 2
+    assert "cannot be read unambiguously" in capsys.readouterr().err
+
+
+def test_report_shows_text_from_the_package_with_control_characters_escaped(
+    tmp_path: Path,
+) -> None:
+    def poison(capture: dict) -> None:
+        capture["upstream"][0]["url"] += HOSTILE
+        capture["upstream"][0]["raw_sha256"] = "0" * 64  # so the URL is printed in a failure
+
+    report = ev.verify_package(
+        _write(tmp_path, _edit_json(_files(), ev.CAPTURE_MANIFEST_NAME, poison))
+    )
+    text = ev.format_report(report)
+    assert not set(text) & {"\x1b", "\u202e", "\u2028"}
+    assert HOSTILE_SHOWN in text
+    lines = text.splitlines()
+    assert [line for line in lines if line.startswith("RESULT")] == ["RESULT: FAIL"]
+    assert lines[-1] == "RESULT: FAIL"
+    assert json.loads(json.dumps(report))["checks"][1]["failures"][0].count(HOSTILE) == 1
+
+
+def test_file_names_from_a_zip_are_shown_escaped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    members = _members(_write(tmp_path / "dir", _files()))
+    extra = _zip(tmp_path / "extra.zip", [*members, ("notes" + HOSTILE, b"unlisted")])
+    text = ev.format_report(ev.verify_package(extra))
+    assert "\x1b" not in text
+    assert f"notes{HOSTILE_SHOWN} is in the package but not in the manifest" in text
+
+    repeated = _zip(tmp_path / "repeated.zip", [("a" + HOSTILE, b"1"), ("a" + HOSTILE, b"2")])
+    assert ev.main([str(repeated)]) == 2
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert f"a{HOSTILE_SHOWN}" in err
+
+
+def test_damaged_zip_member_fails_the_files_check_instead_of_raising(tmp_path: Path) -> None:
+    members = _members(_write(tmp_path / "dir", _files()))
+    archive = _zip(tmp_path / "package.zip", members, zipfile.ZIP_STORED)
+    raw = archive.read_bytes()
+    assert raw.count(b"readme\n") == 1  # the README, stored uncompressed
+    archive.write_bytes(raw.replace(b"readme\n", b"README\n"))  # same length, wrong CRC
+    report = ev.verify_package(archive)
+    assert _statuses(report) == {**ALL_PASS, "files": "FAIL"}
+    failures = _failures(report, "files")
+    assert len(failures) == 1
+    assert failures[0].startswith("README.md cannot be read (")
+
+
+def test_file_too_large_to_hold_is_refused_where_it_would_be_held_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ev, "MAX_FILE_BYTES", 4096)
+    files = _files()
+    assert max(len(files[ev.CAPTURE_MANIFEST_NAME]), len(files[ev.TOOL_OUTPUTS_NAME])) < 4096
+    name = json.loads(files[ev.CAPTURE_MANIFEST_NAME])["upstream"][0]["body_file"]
+    files[name] = random.Random(0).randbytes(8192)
+    report = ev.verify_package(_write(tmp_path / "big", files))
+    # The files check hashes in pieces and never holds a file whole.
+    assert _statuses(report) == {**ALL_PASS, "records": "FAIL"}
+    failures = _failures(report, "records")
+    assert len(failures) == 1
+    assert "cannot be decompressed (larger than 4096 bytes)" in failures[0]
+
+    monkeypatch.setattr(ev, "MAX_FILE_BYTES", 16)
+    with pytest.raises(ev.PackageError, match=r"MANIFEST\.sha256 cannot be read \(larger than 16"):
+        ev.verify_package(_write(tmp_path / "small", _files()))
+    with pytest.raises(ev.PackageError, match=r"capture_manifest\.json cannot be read \(larger"):
+        ev.verify_package(_write(tmp_path / "bare", _files(), manifest=False))
 
 
 # ---------------------------------------------------------------------------

@@ -194,7 +194,11 @@ An answer that cannot be recorded is not returned.
 - `src/uniprot_mcp/evidence_verify.py` — the verifier, shipped in each
   package as `verify.py`.
 - `tests/unit/test_evidence_store.py`, `tests/unit/test_evidence_verify.py`
-  — unit and property tests, including one tampering test per check.
+  — unit and property tests, including one tampering test per check and
+  tests with packages built to mislead the verifier or its reader: a zip
+  holding two files of one name (refused), control characters in URLs
+  and file names (escaped in the report), damaged zip members and gzip
+  bodies (reported as failures), and files too large to hold.
 - `tests/contract/test_evidence_package_contract.py` — the same flow
   through the registered MCP `tools/call` handler; the package written
   by the command line in a separate process; `verify.py` run in a
@@ -225,7 +229,10 @@ too; there is no trusted timestamp. The `verify.py` inside a package is
 as trustworthy as the package. A pass does not show that an answer was
 derived correctly from the stored responses, or that it is
 scientifically correct. The store is not tamper-evident and has no size
-limit. A UniProt response with an HTTP error status, a response the
+limit. The verifier reads a zip through its central directory; a reader
+that walks a zip front to back can be shown other files by a zip built
+for that, so the directory a person reads is the one to verify. A UniProt
+response with an HTTP error status, a response the
 release pin refuses and a response that was retried are not stored; the
 call is recorded with the error it returned. The body of a POST request
 is not stored; the arguments of the tool call carry its inputs. The
