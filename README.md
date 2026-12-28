@@ -550,6 +550,12 @@ bandit -r src/uniprot_mcp && pip-audit --strict
 
 ---
 
+## Support
+
+If this server saves you time, you can support it on [GitHub Sponsors](https://github.com/sponsors/smaniches), from $5 a month.
+
+---
+
 ## Citation
 
 Cite via [`CITATION.cff`](CITATION.cff) (GitHub renders a "Cite this
