@@ -6,7 +6,7 @@ name: Mutation testing
 # slipped through, indicating an under-tested code path.
 #
 # Strategy: matrix per src/ file with **per-test-file scoping**, plus
-# **mutant sharding** for the two large files.
+# **mutant sharding** for the three large files.
 #
 # Each job mutates exactly one module and runs only the test files that
 # import that module. Combined with `--use-coverage` (skip mutants in
@@ -29,8 +29,9 @@ name: Mutation testing
 # (`--runner`) and `--use-coverage` filtering are identical in every
 # shard, only the SET of mutants is partitioned. The sum over shards of
 # KILLED/TIMEOUT/SUSPICIOUS/SURVIVED therefore equals the unsharded run
-# exactly. server -> 5 shards, formatters -> 6 shards; small modules
-# run as a single shard (nshards=1, a transparent pass-through).
+# exactly. server -> 5 shards, formatters -> 6 shards, client -> 2
+# shards; small modules run as a single shard (nshards=1, a transparent
+# pass-through).
 #
 # Linux-only: mutmut 3.x does not support Windows; we pin to
 # mutmut==2.5.1 (the shard wrapper couples to its internal
@@ -56,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One job per src/ file, except the two large files which are
+        # One job per src/ file, except the three large files which are
         # split into N mutant shards (same file, disjoint strided slices
         # of its mutant set). The `tests` field lists the test files (or
         # directories) that import this module -- these are the files
@@ -87,6 +88,10 @@ jobs:
             shard: 0
             nshards: 1
             timeout: 60
+          # client.py reached the 240-minute limit as a single job in each of
+          # the eight weekly runs from 2026-11-08 to 2026-12-27 (560 of 591
+          # mutants attempted on 2026-12-27). Two disjoint shards preserve
+          # the exact mutant population and tests.
           - path: src/uniprot_mcp/client.py
             module: client
             # Full tests/unit scope (not the narrow 14-file list): client.py
@@ -97,7 +102,13 @@ jobs:
             # lives inside tests/unit so the directory pickup includes it.
             tests: tests/unit tests/property
             shard: 0
-            nshards: 1
+            nshards: 2
+            timeout: 240
+          - path: src/uniprot_mcp/client.py
+            module: client
+            tests: tests/unit tests/property
+            shard: 1
+            nshards: 2
             timeout: 240
           # formatters.py timed out in 3x240min shards (2026-10-25).
           # Six disjoint shards preserve the exact mutant population and tests.

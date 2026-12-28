@@ -116,10 +116,11 @@ def test_matrix_matches_expected_roster() -> None:
 
 
 def test_strided_shards_are_disjoint_and_exhaustive() -> None:
-    for mutants in (0, 1, 3, 6, 7, 38, 741, 742, 2000):
-        slices = [set(range(mutants)[shard::6]) for shard in range(6)]
-        assert set().union(*slices) == set(range(mutants))
-        assert sum(len(part) for part in slices) == mutants
+    for count in sorted(set(EXPECTED.values())):
+        for mutants in (0, 1, 3, 6, 7, 38, 591, 741, 742, 2000):
+            slices = [set(range(mutants)[shard::count]) for shard in range(count)]
+            assert set().union(*slices) == set(range(mutants))
+            assert sum(len(part) for part in slices) == mutants
 
 
 def test_non_success_matrix_status_invalidates_complete_artifacts(tmp_path: pathlib.Path) -> None:
@@ -145,7 +146,7 @@ def test_duplicate_summary_is_rejected(tmp_path: pathlib.Path) -> None:
 def test_bucket_mismatch_is_rejected(tmp_path: pathlib.Path) -> None:
     root = tmp_path / "artifacts"
     _full_roster(root)
-    original = next(root.rglob("client-shard0-of1.yaml"))
+    original = next(root.rglob("client-shard0-of2.yaml"))
     original.write_text(
         original.read_text(encoding="utf-8").replace("killed: 3", "killed: 30"),
         encoding="utf-8",
@@ -174,7 +175,7 @@ def test_nonfatal_mutmut_251_exit_bitmasks() -> None:
 def test_a_fatal_mutmut_exit_cannot_be_certified_complete(tmp_path: pathlib.Path) -> None:
     root = tmp_path / "artifacts"
     _full_roster(root)
-    file = next(root.rglob("client-shard0-of1.yaml"))
+    file = next(root.rglob("client-shard0-of2.yaml"))
     file.write_text(
         file.read_text(encoding="utf-8").replace("exit_code: 2", "exit_code: 3"),
         encoding="utf-8",
