@@ -36,7 +36,9 @@ above zero**: `cache` 82 %, `proteinchem` 92 %, `client` 70 %,
 `formatters` 62 % (numbers reconciled against the per-module table
 below). The two largest modules (`formatters`, `server`) timed out
 mid-pass on those runs, so their figures are partial. The workflow has
-since been changed to split those two modules into shards; results of
+since been changed to split those two modules into shards, and in
+December 2026 to split `client` into two shards after its single job
+reached the 240-minute limit in eight consecutive weekly runs; results of
 sharded runs have not been entered in this file. Every score describes
 the code at the time of its run: `proteinchem.py` and its tests, for
 one, changed in November 2026 (pK table), after the last run recorded

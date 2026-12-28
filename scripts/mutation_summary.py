@@ -16,7 +16,7 @@ EXPECTED = {
     "__init__": 1,
     "proteinchem": 1,
     "cache": 1,
-    "client": 1,
+    "client": 2,
     "formatters": 6,
     "server": 5,
 }
