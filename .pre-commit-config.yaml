@@ -22,14 +22,14 @@ repos:
   # and dev-lock-maintenance.yml runs the same script with --fix so a monthly
   # lock refresh realigns these revs in the same PR.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.8
     hooks:
       - id: ruff
         args: ["--fix"]
       - id: ruff-format
 
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v2.4.1
+    rev: v2.5.0
     hooks:
       - id: mypy
         files: ^src/uniprot_mcp/.*\.py$
